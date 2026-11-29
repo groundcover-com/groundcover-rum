@@ -1,0 +1,82 @@
+diff --git a/dist/rrweb.js b/dist/rrweb.js
+index eb6187b630a483a49d0973776cb8aee81adfd9e9..629a51cc8f7253f769dfb0be7a29f0875fecfeae 100644
+--- a/dist/rrweb.js
++++ b/dist/rrweb.js
+@@ -13890,7 +13890,52 @@ function initCanvasWebGLMutationObserver(cb, win, blockClass, blockSelector) {
+     handlers.forEach((h) => h());
+   };
+ }
+-const jsContent = '(function() {\n  "use strict";\n  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";\n  var lookup = typeof Uint8Array === "undefined" ? [] : new Uint8Array(256);\n  for (var i = 0; i < chars.length; i++) {\n    lookup[chars.charCodeAt(i)] = i;\n  }\n  var encode = function(arraybuffer) {\n    var bytes = new Uint8Array(arraybuffer), i2, len = bytes.length, base64 = "";\n    for (i2 = 0; i2 < len; i2 += 3) {\n      base64 += chars[bytes[i2] >> 2];\n      base64 += chars[(bytes[i2] & 3) << 4 | bytes[i2 + 1] >> 4];\n      base64 += chars[(bytes[i2 + 1] & 15) << 2 | bytes[i2 + 2] >> 6];\n      base64 += chars[bytes[i2 + 2] & 63];\n    }\n    if (len % 3 === 2) {\n      base64 = base64.substring(0, base64.length - 1) + "=";\n    } else if (len % 3 === 1) {\n      base64 = base64.substring(0, base64.length - 2) + "==";\n    }\n    return base64;\n  };\n  const lastBlobMap = /* @__PURE__ */ new Map();\n  const transparentBlobMap = /* @__PURE__ */ new Map();\n  async function getTransparentBlobFor(width, height, dataURLOptions) {\n    const id = `${width}-${height}`;\n    if ("OffscreenCanvas" in globalThis) {\n      if (transparentBlobMap.has(id)) return transparentBlobMap.get(id);\n      const offscreen = new OffscreenCanvas(width, height);\n      offscreen.getContext("2d");\n      const blob = await offscreen.convertToBlob(dataURLOptions);\n      const arrayBuffer = await blob.arrayBuffer();\n      const base64 = encode(arrayBuffer);\n      transparentBlobMap.set(id, base64);\n      return base64;\n    } else {\n      return "";\n    }\n  }\n  const worker = self;\n  worker.onmessage = async function(e) {\n    if ("OffscreenCanvas" in globalThis) {\n      const { id, bitmap, width, height, dataURLOptions } = e.data;\n      const transparentBase64 = getTransparentBlobFor(\n        width,\n        height,\n        dataURLOptions\n      );\n      const offscreen = new OffscreenCanvas(width, height);\n      const ctx = offscreen.getContext("2d");\n      ctx.drawImage(bitmap, 0, 0);\n      bitmap.close();\n      const blob = await offscreen.convertToBlob(dataURLOptions);\n      const type = blob.type;\n      const arrayBuffer = await blob.arrayBuffer();\n      const base64 = encode(arrayBuffer);\n      if (!lastBlobMap.has(id) && await transparentBase64 === base64) {\n        lastBlobMap.set(id, base64);\n        return worker.postMessage({ id });\n      }\n      if (lastBlobMap.get(id) === base64) return worker.postMessage({ id });\n      worker.postMessage({\n        id,\n        type,\n        base64,\n        width,\n        height\n      });\n      lastBlobMap.set(id, base64);\n    } else {\n      return worker.postMessage({ id: e.data.id });\n    }\n  };\n})();\n//# sourceMappingURL=image-bitmap-data-url-worker-IJpC7g_b.js.map\n';
++const jsContent = "(function() {\n  \"use strict\";\n  var chars = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\";\n  var lookup = typeof Uint8Array === \"undefined\" ? [] : new Uint8Array(256);\n  for (var i = 0; i < chars.length; i++) {\n    lookup[chars.charCodeAt(i)] = i;\n  }\n  var encode = function(arraybuffer) {\n    var bytes = new Uint8Array(arraybuffer), i2, len = bytes.length, base64 = \"\";\n    for (i2 = 0; i2 < len; i2 += 3) {\n      base64 += chars[bytes[i2] >> 2];\n      base64 += chars[(bytes[i2] & 3) << 4 | bytes[i2 + 1] >> 4];\n      base64 += chars[(bytes[i2 + 1] & 15) << 2 | bytes[i2 + 2] >> 6];\n      base64 += chars[bytes[i2 + 2] & 63];\n    }\n    if (len % 3 === 2) {\n      base64 = base64.substring(0, base64.length - 1) + \"=\";\n    } else if (len % 3 === 1) {\n      base64 = base64.substring(0, base64.length - 2) + \"==\";\n    }\n    return base64;\n  };\n" +
++  "  const lastFingerprintMap = new Map();\n" +
++  "  const transparentHashes = new Map();\n" +
++  "  function hashPixels(pixels) {\n" +
++  "    const words = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >>> 2);\n" +
++  "    let primary = 0x811c9dc5;\n" +
++  "    let secondary = 0x9e3779b9;\n" +
++  "    for (const word of words) {\n" +
++  "      primary = Math.imul(primary ^ word, 0x01000193);\n" +
++  "      secondary = Math.imul(secondary ^ word, 0x85ebca6b);\n" +
++  "    }\n" +
++  "    return `${(primary >>> 0).toString(16)}:${(secondary >>> 0).toString(16)}`;\n" +
++  "  }\n" +
++  "  function transparentFingerprint(width, height) {\n" +
++  "    const pixelCount = width * height;\n" +
++  "    if (!transparentHashes.has(pixelCount)) {\n" +
++  "      transparentHashes.set(pixelCount, hashPixels(new Uint8ClampedArray(pixelCount * 4)));\n" +
++  "    }\n" +
++  "    return `${width}x${height}:${transparentHashes.get(pixelCount)}`;\n" +
++  "  }\n" +
++  "  const worker = self;\n" +
++  "  worker.onmessage = async function(e) {\n" +
++  "    if (\"resetFrameDedup\" in e.data) {\n" +
++  "      lastFingerprintMap.clear();\n" +
++  "      return;\n" +
++  "    }\n" +
++  "    const { id, bitmap, width, height, dataURLOptions } = e.data;\n" +
++  "    if (!(\"OffscreenCanvas\" in globalThis)) return worker.postMessage({ id });\n" +
++  "    try {\n" +
++  "      const offscreen = new OffscreenCanvas(width, height);\n" +
++  "      const ctx = offscreen.getContext(\"2d\");\n" +
++  "      ctx.drawImage(bitmap, 0, 0);\n" +
++  "      bitmap.close();\n" +
++  "      const pixels = ctx.getImageData(0, 0, width, height).data;\n" +
++  "      const fingerprint = `${width}x${height}:${hashPixels(pixels)}`;\n" +
++  "      const previous = lastFingerprintMap.get(id) ?? transparentFingerprint(width, height);\n" +
++  "      if (fingerprint === previous) return worker.postMessage({ id });\n" +
++  "      const blob = await offscreen.convertToBlob(dataURLOptions);\n" +
++  "      const base64 = encode(await blob.arrayBuffer());\n" +
++  "      worker.postMessage({ id, type: blob.type, base64, width, height });\n" +
++  "      lastFingerprintMap.set(id, fingerprint);\n" +
++  "    } catch {\n" +
++  "      worker.postMessage({ id });\n" +
++  "    }\n" +
++  "  };\n" +
++  "})();\n";
+ const blob = typeof self !== "undefined" && self.Blob && new Blob([jsContent], { type: "text/javascript;charset=utf-8" });
+ function WorkerWrapper(options) {
+   let objURL;
+@@ -13975,6 +14020,7 @@ class CanvasManager {
+     );
+     const snapshotInProgressMap = /* @__PURE__ */ new Map();
+     const worker = new WorkerWrapper();
++    this.resetFrameDedup = () => worker.postMessage({ resetFrameDedup: true });
+     worker.onmessage = (e2) => {
+       const { id } = e2.data;
+       snapshotInProgressMap.set(id, false);
+@@ -14056,6 +14102,7 @@ class CanvasManager {
+     };
+     rafId = requestAnimationFrame(takeCanvasSnapshots);
+     this.resetObservers = () => {
++      this.resetFrameDedup = void 0;
+       canvasContextReset();
+       cancelAnimationFrame(rafId);
+     };
+@@ -14493,6 +14540,7 @@ function record(options = {}) {
+       },
+       isCheckout
+     );
++    canvasManager.resetFrameDedup?.();
+     mutationBuffers.forEach((buf) => buf.unlock());
+     if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
+       stylesheetManager.adoptStyleSheets(

@@ -13,6 +13,9 @@ patchedDependencies:
   mobilewright@0.0.62:
     hash: d7a6djkp7mjrwb4og2og3oyhom
     path: patches/mobilewright@0.0.62.patch
+  rrweb@2.1.0:
+    hash: h64hloxh57gq4lva2cfse3duwy
+    path: patches/rrweb@2.1.0.patch
 
 importers:
 
@@ -216,9 +219,6 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
-      rrweb:
-        specifier: 2.1.0
-        version: 2.1.0
       web-vitals:
         specifier: 4.2.4
         version: 4.2.4
@@ -250,6 +250,9 @@ importers:
       postcss:
         specifier: ^8.5.32
         version: 8.5.33
+      rrweb:
+        specifier: 2.1.0
+        version: 2.1.0(patch_hash=h64hloxh57gq4lva2cfse3duwy)
       size-limit:
         specifier: ^14.3.0
         version: 14.3.0
@@ -12399,7 +12402,7 @@ snapshots:
     dependencies:
       postcss: 8.5.33
 
-  rrweb@2.1.0:
+  rrweb@2.1.0(patch_hash=h64hloxh57gq4lva2cfse3duwy):
     dependencies:
       '@rrweb/types': 2.1.0
       '@rrweb/utils': 2.1.0

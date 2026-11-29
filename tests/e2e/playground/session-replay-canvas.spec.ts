@@ -18,6 +18,7 @@ import { EventType, collectRumBatches, collectedEvents } from "./utils";
 
 // rrweb enums (rrweb 2.1.0). Canvas frames arrive as IncrementalSnapshot events
 // whose data.source is CanvasMutation.
+const RRWEB_FULL_SNAPSHOT = 2;
 const RRWEB_INCREMENTAL_SNAPSHOT = 3;
 const RRWEB_SOURCE_CANVAS_MUTATION = 9;
 
@@ -101,6 +102,59 @@ test.describe("Session Replay — canvas capture", () => {
         message: "expected a canvas-mutation event in the replay payload",
       })
       .toBe(true);
+  });
+
+  test("resends a still black WebGL canvas as JPEG after checkout", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "Requires WebGL2 in headless Chromium");
+    const beforeCheckout = Date.now();
+    const afterCheckout = beforeCheckout + 5 * 60_000 + 1;
+    await page.clock.setFixedTime(beforeCheckout);
+    const { batches, pg } = await boot(page, {
+      sessionMaxDuration: 10 * 60_000,
+      transport: { batchSize: 1 },
+      replay: { canvas: { enabled: true, fps: 8, imageType: "image/jpeg" } },
+    });
+    await pg.startSessionReplay();
+    const width = 32;
+    const height = 24;
+    await page.evaluate(({ width, height }) => {
+      for (const [canvasWidth, alpha] of [[width, 1], [width + 1, 0]]) {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvasWidth;
+        canvas.height = height;
+        document.body.append(canvas);
+        const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
+        if (!gl) throw new Error("WebGL2 is unavailable");
+        gl.clearColor(0, 0, 0, alpha);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+    }, { width, height });
+
+    const findFrame = (events: any[], canvasWidth = width) => events.find((event) =>
+      event.type === RRWEB_INCREMENTAL_SNAPSHOT &&
+      event.data.source === RRWEB_SOURCE_CANVAS_MUTATION &&
+      event.data.commands[0]?.args[2] === canvasWidth &&
+      event.data.commands[0]?.args[3] === height,
+    );
+    await expect.poll(async () => {
+      await pg.flushEvents();
+      const events = unpackReplayEvents(batches);
+      return Boolean(findFrame(events));
+    }).toBe(true);
+    const firstFrame = findFrame(unpackReplayEvents(batches)).data;
+    expect(firstFrame.commands[1].args[0].args[0].type).toBe("image/jpeg");
+
+    await page.clock.setFixedTime(afterCheckout);
+    await page.getByRole("heading", { name: "Canvas Chart" }).click();
+    await expect.poll(async () => {
+      await pg.flushEvents();
+      const events = unpackReplayEvents(batches);
+      const checkout = events.findIndex((event) =>
+        event.type === RRWEB_FULL_SNAPSHOT && event.timestamp === afterCheckout,
+      );
+      return checkout < 0 ? undefined : findFrame(events.slice(checkout + 1))?.data;
+    }).toEqual(firstFrame);
+    expect(findFrame(unpackReplayEvents(batches), width + 1)).toBeUndefined();
   });
 
   test("does not capture canvas frames by default (opt-in gate)", async ({

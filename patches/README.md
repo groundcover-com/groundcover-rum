@@ -49,3 +49,12 @@ On the next `mobilewright` bump, read `terminateAppIfRunning` in the new
 version. If it tolerates the simulator's error (or mobilecli now reports it as
 not running), delete the patch and its `pnpm.patchedDependencies` entry;
 otherwise re-cut it against the new version with the commands above.
+
+## `rrweb@2.1.0.patch`
+
+Keep rrweb a Browser SDK dev dependency so tsup bundles the patched ESM entry in both
+SDK formats. rrweb's own CommonJS and UMD files are stock.
+
+The worker follows [PostHog's checkout fix](https://github.com/PostHog/posthog-js/pull/4338).
+It compares raw pixels before encoding and clears the comparison cache after each full snapshot.
+Remove the patch when upstream handles both behaviors.

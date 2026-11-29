@@ -267,8 +267,8 @@ groundcover.init({
 > knowingly accept the tradeoffs:
 > - **Bandwidth** — every snapshot is a serialized image, so replay payloads grow substantially on
 >   canvas-heavy pages. Keep `fps` low and prefer lossy `image/webp`/`image/jpeg`.
-> - **CPU** — every canvas on the page is re-encoded every `1/fps` seconds, changed or not, on the
->   recorded (end-user) device. `fps` is the main CPU lever.
+> - **CPU** — the recorder reads and compares canvas pixels every `1/fps` seconds on the user's
+>   device. It skips encoding unchanged frames. `fps` controls how often the recorder samples.
 > - **Privacy** — canvas pixels **bypass `privacy` text/input masking entirely**. Whatever is drawn
 >   is captured verbatim; do not enable canvas capture on views that render sensitive data to a
 >   canvas.
@@ -290,8 +290,8 @@ redraw. Start from the closest recipe and adjust:
 | Constrained bandwidth | `{ enabled: true, imageQuality: 0.3 }` plus `replay.blockedSelectors` | Lower quality shrinks each image; blocked canvases are skipped entirely. |
 | CPU-sensitive pages (low-end devices) | `{ enabled: true, imageType: "image/png" }` | PNG encodes much faster than webp but produces about twice the bytes. |
 
-Capture samples each canvas every `1/fps` seconds and drops a frame that's identical to the
-previous one, so an unchanged canvas sends nothing between full snapshots. The sampling also sets
+Capture samples each canvas every `1/fps` seconds and drops identical frames between full snapshots.
+The first sample after a snapshot can resend a still canvas. The sampling also sets
 the time resolution: a canvas state that lasts less than `1/fps` seconds, such as a brief transition
 or a hover highlight, may not appear in the replay. Raise `fps` when those moments matter.
 

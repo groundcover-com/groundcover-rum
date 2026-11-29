@@ -2,11 +2,7 @@
 
 `@groundcover/browser` is licensed under the MIT License (see [LICENSE](LICENSE)).
 
-The session-replay compression worker, which ships inlined in `dist/`, contains code from the
-open-source projects below, whose notices follow.
-
-The package's npm dependencies (`rrweb`, `@rrweb/packer`, `fflate`, `error-stack-parser` and
-`web-vitals`) are installed alongside it under their own licenses and are not covered here.
+The session-replay recorder and compression worker in `dist/` include the code listed below.
 
 ## fflate
 
@@ -39,14 +35,17 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## @rrweb/packer
-
-<https://github.com/rrweb-io/rrweb>, the package the worker uses to pack session-replay events.
+## rrweb recorder and packer
 
 ```
 MIT License
 
 Copyright (c) 2018 Contributors (https://github.com/rrweb-io/rrweb/graphs/contributors)
+Copyright (c) 2012 Niklas von Hertzen (base64-arraybuffer)
+Copyright 2013 Andrey Sitnik <andrey@sitnik.es> (PostCSS)
+Copyright 2017 Andrey Sitnik <andrey@sitnik.ru> (Nano ID)
+Copyright (c) 2021 Jason Miller (mitt)
+Copyright (c) 2015 David Khourshid (@xstate/fsm)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -65,4 +64,24 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## picocolors
+
+```
+ISC License
+
+Copyright (c) 2021-2024 Oleksii Raspopov, Kostiantyn Denysov, Anton Verinov
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
