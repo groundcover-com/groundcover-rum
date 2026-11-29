@@ -4,6 +4,49 @@ All notable changes to `@groundcover/browser` are documented here. This project 
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [2.3.1] — 2026-11-29
+
+A visit the user leaves before interacting is now sent when the page was visible or caught an
+exception, and the batch sent as the visitor leaves now arrives; see Changed and Fixed. The same
+code as `2.3.1-rc`, now published under `latest`.
+
+### Changed
+
+- **A visit the user leaves before interacting is no longer always lost.** The SDK sends nothing for
+  a visit until the user first interacts with the page, and dropped what it held if they never did:
+  a page that loaded slowly and was reloaded or left before it was used, or one that threw while
+  loading, left nothing behind. Now, when the page is hidden or closed, a visit with no interaction
+  yet is sent, with everything the SDK held for it (page load, network requests, logs, errors), if
+  the page was visible in the last 30 minutes or the visit caught a real exception (uncaught error,
+  unhandled rejection or `captureException`; not `Script error.` or the ResizeObserver loop
+  notices). Tabs opened in the background and closed unseen, pages reloading themselves in a
+  background tab, prerendered pages nobody opened, and what a tab did after more than 30 minutes in
+  the background are still dropped, and nothing is sent while the page is open. Every visible visit
+  the user leaves without interacting, bounces included, now appears as a session, and so do bots
+  that close their pages normally.
+
+### Fixed
+
+- **The batch sent when a visitor leaves the page now arrives.** The SDK sends what it holds when
+  the page is hidden, but when the visitor navigated away or closed the tab, the browser often
+  cancelled that request before the batch went out, losing the events captured since the last send
+  (up to `transport.batchTimeout`, 10 seconds by default). It is now sent as a `keepalive` request,
+  which outlives the page. A batch over the browsers' 64 KiB keepalive limit is sent as before. That
+  limit is shared with the app's own keepalive requests, so only this send uses it, and a request
+  the browser refuses is sent again once without `keepalive`.
+- **What the page reports as it is hidden goes out with that send.** The send ran before page-hide
+  listeners added after the SDK started, so the final Core Web Vitals (CLS, INP and LCP are reported
+  when the page is hidden), replay frames still waiting for their batch, and errors thrown in the
+  app's own hide handler were left behind, and lost if the page closed. They now go with it.
+- **Closing a tab that is already in the background now sends what it held.** Such a tab gets no
+  visibility change when it closes, so nothing was sent. The SDK now also sends on `pagehide`.
+- **An event captured while a batch was being sent is no longer lost or sent twice.** For example,
+  a log written by a `fetch` wrapper the app installed.
+
+## [2.3.1-rc] — 2026-11-25
+
+Release candidate for `2.3.1`, published under the `rc` tag. Its changes are listed under `2.3.1`.
+
 ## [2.3.0] — 2026-11-24
 
 Repeated identical errors are now merged by default; see Changed. The same code as `2.3.0-rc.0`,
