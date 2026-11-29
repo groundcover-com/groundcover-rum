@@ -688,7 +688,7 @@ reported stack starts inside the SDK.
 
 ### Errors hidden as "Script error."
 
-From `2.3.1`. Browsers hide the details of an error that comes from a script served from another
+From `2.3.2`. Browsers hide the details of an error that comes from a script served from another
 origin: the page's `error` event carries only `"Script error."`, with no error, file or stack, so the
 SDK has nothing to report. Chrome and Firefox show the error in full when the script is loaded with
 `crossorigin="anonymous"` and served with CORS headers. Safari, and every browser on iOS, still hides
@@ -709,7 +709,7 @@ and an error is never sent twice. This is part of the `exceptions` listener.
   Some still get through: a script that removes its tag after it runs, a script whose address
   redirects (the stack shows the final address, the tag the first), and code named with
   `//# sourceURL`. An error your code triggers by calling into such a script is reported, except
-  when your frames are missing from its stack, as before `2.3.1`: when the script's own frames fill
+  when your frames are missing from its stack, as before `2.3.2`: when the script's own frames fill
   the stack the browser keeps (Chrome keeps 10), or on Safari, which leaves out the frame of a
   callback that ends by returning the call, such as `() => widget.open()`.
 - **Load your own scripts with `crossorigin`.** The SDK can't tell your scripts from a third party's,
