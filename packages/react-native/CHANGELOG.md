@@ -12,6 +12,8 @@ All notable changes to `@groundcover/react-native` are documented here. This pro
   together with the events queued before it, including before the first interaction. It sends them
   under the original session right away when the app keeps running, and after a bundle reload or app
   restart otherwise.
+- **An event captured while a batch was being sent is no longer lost or sent twice.** For example,
+  a log written by a `fetch` wrapper the app installed.
 
 ## [0.0.1-rc.10] — 2026-11-23
 
