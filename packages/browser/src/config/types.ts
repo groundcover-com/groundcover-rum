@@ -122,11 +122,13 @@ export interface ReplayCanvasOptions {
   /**
    * Snapshot frame rate, in frames per second. Defaults to 1 and is clamped to
    * [1, 15]; out-of-range values are clamped with a `console.warn`. Maps to
-   * rrweb's `sampling.canvas`. A higher rate costs CPU even when nothing
-   * changes because pixels are read on every sample. Identical frames skip
-   * encoding between full snapshots. The rate is also the time resolution. A
-   * canvas state shorter than `1/fps` seconds (a brief transition or hover
-   * highlight) may not appear in the replay. Raise it for animated canvases.
+   * rrweb's `sampling.canvas`. Every canvas is re-encoded on every tick, so a
+   * higher rate costs CPU even when nothing changes; frames identical to the
+   * previous one are dropped, so it adds bytes only for canvases that change
+   * faster than the rate, plus one frame per canvas after each full snapshot.
+   * The rate is also the time resolution: a canvas state shorter than `1/fps`
+   * seconds (a brief transition or hover highlight) may not appear in the
+   * replay. Raise it for animated canvases.
    */
   fps?: number;
   /**

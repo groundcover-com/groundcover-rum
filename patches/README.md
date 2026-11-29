@@ -55,6 +55,30 @@ otherwise re-cut it against the new version with the commands above.
 Keep rrweb a Browser SDK dev dependency so tsup bundles the patched ESM entry in both
 SDK formats. rrweb's own CommonJS and UMD files are stock.
 
-The worker follows [PostHog's checkout fix](https://github.com/PostHog/posthog-js/pull/4338).
-It compares raw pixels before encoding and clears the comparison cache after each full snapshot.
-Remove the patch when upstream handles both behaviors.
+### The bug
+
+A full snapshot stores no pixels for a WebGL canvas, and the canvas worker never resends a frame
+equal to the last one it sent. The player rebuilds the page from each full snapshot, so a WebGL
+canvas that stopped changing replays blank from the next snapshot until it changes again
+([issue #19](https://github.com/groundcover-com/groundcover-rum/issues/19)). No upstream fix
+exists as of rrweb 2.3.1.
+
+### What the fix does
+
+After each full snapshot, `record()` calls `canvasManager.resendFrames()`. It tells the worker to
+forget the last frame of every canvas and lets the next animation frame capture without waiting
+for the fps interval. Each canvas that isn't blank then sends one frame. rrweb's frame comparison
+is otherwise stock.
+
+### How it was produced
+
+```bash
+pnpm patch rrweb@2.1.0 --edit-dir /tmp/rrweb-edit --ignore-existing
+# edit /tmp/rrweb-edit/dist/rrweb.js
+pnpm patch-commit /tmp/rrweb-edit
+```
+
+### When to remove it
+
+When an rrweb release resends canvas frames after a full snapshot. Until then, re-cut the patch
+on each rrweb bump.

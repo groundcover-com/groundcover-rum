@@ -104,7 +104,7 @@ test.describe("Session Replay — canvas capture", () => {
       .toBe(true);
   });
 
-  test("resends a still black WebGL canvas as JPEG after checkout", async ({ page, browserName }) => {
+  test("resends a still WebGL canvas after checkout", async ({ page, browserName }) => {
     test.skip(browserName !== "chromium", "Requires WebGL2 in headless Chromium");
     const beforeCheckout = Date.now();
     const afterCheckout = beforeCheckout + 5 * 60_000 + 1;
@@ -118,14 +118,16 @@ test.describe("Session Replay — canvas capture", () => {
     const width = 32;
     const height = 24;
     await page.evaluate(({ width, height }) => {
-      for (const [canvasWidth, alpha] of [[width, 1], [width + 1, 0]]) {
+      const opaqueRed = [1, 0, 0, 1] as const;
+      const transparent = [0, 0, 0, 0] as const;
+      for (const [canvasWidth, color] of [[width, opaqueRed], [width + 1, transparent]] as const) {
         const canvas = document.createElement("canvas");
         canvas.width = canvasWidth;
         canvas.height = height;
         document.body.append(canvas);
         const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
         if (!gl) throw new Error("WebGL2 is unavailable");
-        gl.clearColor(0, 0, 0, alpha);
+        gl.clearColor(...color);
         gl.clear(gl.COLOR_BUFFER_BIT);
       }
     }, { width, height });
