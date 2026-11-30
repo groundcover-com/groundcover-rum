@@ -381,6 +381,46 @@ How JavaScript errors are reported.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `deduplication.enabled` | `boolean` | `true` | Merge repeats of the same error within a batch. `false` sends every occurrence. `deduplication: false` is shorthand for `{ enabled: false }`. |
+| `ignore` | `Array<string \| RegExp>` | — | Exceptions and crashes not to send; see [Leaving out exceptions](#leaving-out-exceptions). |
+
+#### Leaving out exceptions
+
+`errors.ignore` lists exceptions you don't want reported, such as requests the app cancels on
+purpose or errors you already know about and can't act on. An exception is not sent when one of the
+patterns matches it:
+
+- **A string** matches when it is part of the message, case-sensitive. An empty string is skipped,
+  since it would match every exception.
+- **A regular expression** matches as `test()` does. Add the `i` flag to ignore case.
+- **Each pattern is tried three ways**: against the message as thrown, against
+  `"<type>: <message>"` (`"TypeError: Network request failed"`), and against the message as
+  groundcover shows it after masking. So `/^AbortError:/` leaves out every `AbortError`, and a
+  message copied from groundcover, `[REDACTED]` included, matches.
+- **What it covers**: uncaught errors, unhandled rejections, `captureException`, fatal JavaScript
+  errors, and native crashes (by their type, such as `SIGABRT` or `NSInvalidArgumentException`, and
+  message), which are matched when they are sent on the next launch. App hangs and error-level
+  console logs are not affected.
+- **An exception left out is gone**: it never reaches `beforeSend` or `enrichEvent` and isn't
+  counted by deduplication. A fatal JavaScript error left out isn't saved for the next launch, and
+  a native crash left out is discarded, not retried.
+
+`updateConfig({ options: { errors: { ignore } } })` replaces the list; `ignore: []` sends every
+exception again. A value that isn't an array is ignored with a console warning, as are entries that
+aren't a string or a regular expression.
+
+```ts
+options: {
+  errors: {
+    ignore: [
+      "Network request failed",  // part of the message
+      /^AbortError:/,            // by type
+      /^SIGPIPE:/,               // a native crash, by type
+    ],
+  },
+}
+```
+
+#### Deduplication
 
 An error loop can send the same exception, or log the same error, thousands of times. With
 deduplication on, a repeat of an exception or an error-level log that is still waiting in the current
@@ -1007,25 +1047,27 @@ flowchart TD
 
 1. **Capture** — a JS listener builds the raw event, or a native engine emits a signal.
 2. **Redact** — sensitive payload is masked per the resolved [`privacy`](#privacy--data-masking) config.
-3. **Enrich (internal)** — the SDK stamps id / span & trace ids / timestamps / `screen`.
-4. **`beforeSend(event)`** — your hook; return `false` to **drop** the event. Receives the
+3. **Leave out (exceptions)** — an exception or crash `options.errors.ignore` matches is dropped
+   here, before the hooks; see [Leaving out exceptions](#leaving-out-exceptions).
+4. **Enrich (internal)** — the SDK stamps id / span & trace ids / timestamps / `screen`.
+5. **`beforeSend(event)`** — your hook; return `false` to **drop** the event. Receives the
    fully-redacted, enriched event with [dot-flattened attributes](#beforesend--enrichevent).
-5. **`enrichEvent(event)`** — your hook; mutate or replace the event before it is buffered. A
+6. **`enrichEvent(event)`** — your hook; mutate or replace the event before it is buffered. A
    return value that isn't a usable event **drops** it rather than falling back to the original —
    the original is exactly what a failed scrubber was supposed to remove. (On the crash path this
    one differs: it falls back instead of dropping — see
    [below](#crash-reporting-takes-a-different-path).)
-6. **Reconcile** — the *final* event drives session reconciliation. This runs after `enrichEvent`
+7. **Reconcile** — the *final* event drives session reconciliation. This runs after `enrichEvent`
    on purpose: a rotation derives the new session's start time from the event, and a hook that
    moved a timestamp earlier than the pre-enrichment value would ship an event predating the very
    session it opened.
-7. **Deduplicate (exceptions and error-level logs)** — a repeat of one already in the current
+8. **Deduplicate (exceptions and error-level logs)** — a repeat of one already in the current
    batch is counted instead of buffered again; see [`options.errors`](#optionserrors).
-8. **Batch** — buffered and flushed on `transport.batchTimeout`, on
+9. **Batch** — buffered and flushed on `transport.batchTimeout`, on
    backgrounding, and on reaching `transport.batchSize` (a merged error counts once) — except for `navigation`, `interaction`
    and `performance` events, which never trigger the size flush on their own. A buffer holding
    only those (taps and screen changes, the common mobile case) ships on the timeout instead.
-9. **Send** — gzipped (`transport.compression`) and delivered to intake.
+10. **Send** — gzipped (`transport.compression`) and delivered to intake.
 
 Which listeners exist is decided once, at `init`, by [`enabledEvents`](#options--top-level-knobs).
 In Expo Go the native module is absent, so the native branch of the diagram simply doesn't exist.
@@ -1040,20 +1082,22 @@ writes the crash record and a snapshot of the session envelope to disk; on the *
 SDK reads them back and rebuilds the event with the crash-time timestamp and the crash-time
 screen.
 
-That path **bypasses the live batching pipeline**, so it applies the two public hooks itself — otherwise a
-host's `beforeSend` / `enrichEvent` would silently never run for crashes:
+That path **bypasses the live batching pipeline**, so it applies `options.errors.ignore` and the two
+public hooks itself — otherwise they would silently never run for crashes:
 
 ```mermaid
 flowchart LR
     D[("pending crash records<br/>+ session snapshot on disk")]
     R["redact"]
+    IG{"errors.ignore<br/>matches?"}
     B["rebuild event<br/>crash-time timestamp + screen"]
     BS{"beforeSend"}
     EN["enrichEvent"]
     S["send under the STORED<br/>session envelope"]
     I[("groundcover intake")]
 
-    D --> R --> B --> BS -- "keep" --> EN --> S --> I
+    D --> R --> IG -- "no" --> B --> BS -- "keep" --> EN --> S --> I
+    IG -- "yes" --> ACK
     BS -- "false / throws" --> ACK["✗ dropped, record acked"]
 ```
 

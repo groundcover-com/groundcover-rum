@@ -443,6 +443,69 @@ describe("SDKConfig", () => {
     });
   });
 
+  describe("errors.ignore", () => {
+    let warnSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warnSpy.mockRestore();
+    });
+
+    it("is unset by default", () => {
+      expect(new SDKConfig(CREDS).options.errors?.ignore).toBeUndefined();
+    });
+
+    it("keeps strings and RegExps, set at init and replaced at runtime", () => {
+      const pattern = /^ChunkLoadError/;
+      const config = new SDKConfig({ ...CREDS, options: { errors: { ignore: ["ResizeObserver loop", pattern] } } });
+      expect(config.options.errors?.ignore).toEqual(["ResizeObserver loop", pattern]);
+      expect(config.options.errors?.ignore?.[1]).toBe(pattern);
+
+      config.updateConfig({ options: { errors: { ignore: ["Script error"] } } });
+      expect(config.options.errors?.ignore).toEqual(["Script error"]);
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it("and deduplication update apart: each keeps the other", () => {
+      const config = new SDKConfig({ ...CREDS, options: { errors: { ignore: ["boom"] } } });
+
+      config.updateConfig({ options: { errors: { deduplication: false } } });
+      expect(config.options.errors).toEqual({ deduplication: { enabled: false }, ignore: ["boom"] });
+
+      config.updateConfig({ options: { errors: { ignore: [] } } });
+      expect(config.options.errors).toEqual({ deduplication: { enabled: false }, ignore: [] });
+    });
+
+    it("skips entries that aren't a non-empty string or a RegExp, with a warning", () => {
+      const config = new SDKConfig({
+        ...CREDS,
+        options: { errors: { ignore: ["boom", "", 42, null, { source: "x" }, /x/] } } as never,
+      });
+      expect(config.options.errors?.ignore).toEqual(["boom", /x/]);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("skipping 4 other entries"));
+    });
+
+    it.each([null, "boom", /boom/, { 0: "boom" }])(
+      "ignores an ignore of %j (untyped caller) and keeps the patterns set, with a warning",
+      (value) => {
+        const config = new SDKConfig({ ...CREDS, options: { errors: { ignore: ["kept"] } } });
+
+        config.updateConfig({ options: { errors: { ignore: value } } as never });
+        expect(config.options.errors?.ignore).toEqual(["kept"]);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("must be an array"));
+      }
+    );
+
+    it("never changes the caller's array", () => {
+      const ignore = ["boom", ""];
+      new SDKConfig({ ...CREDS, options: { errors: { ignore } } });
+      expect(ignore).toEqual(["boom", ""]);
+    });
+  });
+
   describe("updateConfig user", () => {
     it("clears the user when updateConfig is called with user: null", () => {
       const config = new SDKConfig({ ...CREDS, user: { id: "u1", email: "a@b.com" } });

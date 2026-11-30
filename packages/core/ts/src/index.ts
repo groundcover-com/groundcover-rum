@@ -73,6 +73,7 @@ export {
   type ErrorCaptureOptions,
 } from "./events/errors/shape-error";
 export { coerceToError, capturedError, className } from "./events/errors/coerce-error";
+export { isIgnoredError, type IgnoreErrorInput } from "./events/errors/ignore-errors";
 
 // Transport
 export {

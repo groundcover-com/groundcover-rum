@@ -43,7 +43,7 @@ export function shapeErrorEvent(
   error: Error,
   options: ErrorCaptureOptions | undefined,
   privacy: EffectivePrivacy
-): EnrichInput<"exception"> {
+): EnrichInput<"exception"> & { attributes: ErrorEventAttributes } {
   const shouldMask = privacy.shouldMaskErrors;
   const opts = {
     sensitiveKeys: privacy.sensitiveKeys,

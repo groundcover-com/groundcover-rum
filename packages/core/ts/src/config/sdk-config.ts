@@ -157,23 +157,53 @@ function mergeGroup(
 // non-object is ignored by the merge, and a non-boolean `enabled` is used by its
 // truthiness like the other boolean options; both warn, since neither may do
 // what the caller meant (`enabled: "false"` turns nothing off).
-function expandErrorOptions(
+//
+// `errors.ignore` keeps only its strings and RegExps. An empty string is
+// dropped too: every message contains it, so it would leave out every
+// exception. A value that isn't an array is dropped whole, so the merge keeps
+// the patterns already set. Both warn. The caller's objects are never changed.
+function normalizeErrorOptions(
   options: Partial<SDKOptions> | undefined
 ): Partial<SDKOptions> | undefined {
   const errors = (options as Record<string, unknown> | undefined)?.errors;
-  if (!isPlainObject(errors) || errors.deduplication === undefined) return options;
+  if (!isPlainObject(errors)) return options;
+  let normalized: Record<string, unknown> = errors;
+
   const deduplication = errors.deduplication;
   if (typeof deduplication === "boolean") {
-    return { ...options, errors: { ...errors, deduplication: { enabled: deduplication } } };
-  }
-  if (!isPlainObject(deduplication)) {
+    normalized = { ...normalized, deduplication: { enabled: deduplication } };
+  } else if (deduplication !== undefined && !isPlainObject(deduplication)) {
     safeWarn("[groundcover] options.errors.deduplication must be an object or a boolean; ignoring it");
-  } else if (deduplication.enabled !== undefined && typeof deduplication.enabled !== "boolean") {
+  } else if (
+    isPlainObject(deduplication)
+    && deduplication.enabled !== undefined
+    && typeof deduplication.enabled !== "boolean"
+  ) {
     safeWarn(
       `[groundcover] options.errors.deduplication.enabled must be a boolean; got a ${typeof deduplication.enabled}, so deduplication is ${deduplication.enabled ? "on" : "off"}`
     );
   }
-  return options;
+
+  const ignore = errors.ignore;
+  if (ignore !== undefined) {
+    if (!Array.isArray(ignore)) {
+      safeWarn("[groundcover] options.errors.ignore must be an array of strings and regular expressions; ignoring it");
+      normalized = { ...normalized };
+      delete normalized.ignore;
+    } else {
+      const patterns = ignore.filter(
+        (pattern: unknown) => pattern instanceof RegExp || (typeof pattern === "string" && pattern !== "")
+      );
+      if (patterns.length !== ignore.length) {
+        safeWarn(
+          `[groundcover] options.errors.ignore takes non-empty strings and regular expressions; skipping ${ignore.length - patterns.length} other ${ignore.length - patterns.length === 1 ? "entry" : "entries"}`
+        );
+      }
+      normalized = { ...normalized, ignore: patterns };
+    }
+  }
+
+  return normalized === errors ? options : { ...options, errors: normalized };
 }
 
 // Merge `incoming` options over `base`. Top-level keys and each nested group
@@ -253,7 +283,7 @@ export class SDKConfig {
     this.namespace = input?.namespace || "";
     this.releaseId = input?.releaseId;
     this.user = input?.user || null;
-    const options = expandErrorOptions(input?.options);
+    const options = normalizeErrorOptions(input?.options);
     this.providedOptions = { ...(options || {}) };
     this.options = mergeOptions(defaults, options || {}, nestedOptions);
     this.options.sessionMaxDuration = SDKConfig.normalizeSessionMaxDuration(
@@ -301,7 +331,7 @@ export class SDKConfig {
       // than replacing the whole group — and, for providedOptions, so the
       // explicit-vs-default distinction used by resolvePrivacy survives runtime
       // updates.
-      const options = expandErrorOptions(updates.options) ?? {};
+      const options = normalizeErrorOptions(updates.options) ?? {};
       this.providedOptions = mergeOptions(
         this.providedOptions || {},
         options,

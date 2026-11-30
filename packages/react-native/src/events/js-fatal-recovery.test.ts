@@ -63,6 +63,20 @@ describe("fatal JS recovery", () => {
     expect(json).not.toContain("private-message");
   });
 
+  it("doesn't save a fatal options.errors.ignore leaves out, and still calls the host's handler", async () => {
+    const { native, fatal, nonfatal, host } = fixture();
+    const beforeSend = vi.fn((_event: CallbackEvent) => true);
+    groundcover.init({ ...config, options: { ...options, beforeSend, errors: { ignore: ["startup failure"] } } });
+    await __whenReady();
+
+    nonfatal(new Error("kept"));
+    fatal();
+
+    expect(host).toHaveBeenCalledTimes(2);
+    expect(native.writePendingCrashReport).not.toHaveBeenCalled();
+    expect(beforeSend.mock.calls.map(([event]) => event.attributes.error_message)).toEqual(["kept"]);
+  });
+
   it("keeps the accepted startup event through a failed delivery and a successful retry", async () => {
     const { files, fatal, host, native, send } = fixture();
     const enrichEvent = vi.fn((event: CallbackEvent) => ({

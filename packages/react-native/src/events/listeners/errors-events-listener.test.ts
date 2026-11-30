@@ -115,6 +115,40 @@ describe("ErrorsEventsListener", () => {
     expect(attrs["error_metadata.attempt"]).toBe(3);
   });
 
+  it("leaves out uncaught errors, rejections and captureException that options.errors.ignore matches", () => {
+    let handler: GlobalErrorHandler | undefined;
+    (globalThis as { ErrorUtils?: unknown }).ErrorUtils = {
+      getGlobalHandler: () => undefined,
+      setGlobalHandler: (h: GlobalErrorHandler) => {
+        handler = h;
+      },
+    };
+    let opts: RejectionOptions | undefined;
+    (globalThis as { HermesInternal?: unknown }).HermesInternal = {
+      enablePromiseRejectionTracker: (o: RejectionOptions) => {
+        opts = o;
+      },
+    };
+    const { config, pool, enricher, send } = makePool();
+    config.updateConfig({ options: { errors: { ignore: ["Network request failed", /^AbortError:/] } } });
+    const listener = new ErrorsEventsListener({ config, eventsPool: pool, enricher });
+    listener.initialize();
+
+    handler?.(new TypeError("Network request failed"), false);
+    const aborted = new Error("Aborted");
+    aborted.name = "AbortError";
+    opts?.onUnhandled(1, aborted);
+    listener.captureException(new Error("Network request failed"));
+    listener.captureException(new Error("checkout failed"));
+    pool.flush();
+
+    expect(exceptionsFrom(send).map((e) => (e.attributes as Record<string, unknown>).error_message)).toEqual([
+      "checkout failed",
+    ]);
+    expect(listener.buildEvent(new Error("Network request failed"))).toBeNull();
+    listener.destroy();
+  });
+
   it("captureException coerces a non-Error throwable into an error message", () => {
     const { config, pool, enricher, send } = makePool();
     const listener = new ErrorsEventsListener({ config, eventsPool: pool, enricher });
@@ -459,13 +493,13 @@ describe("ErrorsEventsListener", () => {
   it("redacts sensitive metadata keys (default masking) and passes them through under level 'allow'", () => {
     const masked = makePool(); // default level: mask-sensitive
     const l1 = new ErrorsEventsListener({ config: masked.config, eventsPool: masked.pool, enricher: masked.enricher });
-    const attrs1 = l1.buildEvent(new Error("e"), { metadata: { password: "hunter2" } })
+    const attrs1 = l1.buildEvent(new Error("e"), { metadata: { password: "hunter2" } })!
       .attributes as Record<string, unknown>;
     expect(attrs1["error_metadata.password"]).not.toBe("hunter2");
 
     const allow = makePool("allow");
     const l2 = new ErrorsEventsListener({ config: allow.config, eventsPool: allow.pool, enricher: allow.enricher });
-    const attrs2 = l2.buildEvent(new Error("e"), { metadata: { password: "hunter2" } })
+    const attrs2 = l2.buildEvent(new Error("e"), { metadata: { password: "hunter2" } })!
       .attributes as Record<string, unknown>;
     expect(attrs2["error_metadata.password"]).toBe("hunter2");
   });

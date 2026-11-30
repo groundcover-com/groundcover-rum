@@ -12,6 +12,7 @@ import {
   className,
   coerceToError,
 } from "@groundcover/rum-core/events/errors/coerce-error";
+import { isIgnoredError } from "@groundcover/rum-core/events/errors/ignore-errors";
 import {
   disableCallbackWrapping,
   enableCallbackWrapping,
@@ -68,13 +69,20 @@ export class ErrorsEventsListener extends BaseListener {
     }
   }
 
-  buildEvent(error: Error, config?: ErrorCaptureOptions) {
-    return this.enricher.enrich(
-      shapeErrorEvent(error, config, this.config.getPrivacy())
-    );
+  // Null when `options.errors.ignore` leaves the error out. Checked after the
+  // event is shaped, so a pattern can match the message as sent (masked) too.
+  buildEvent(error: Error, config?: ErrorCaptureOptions): EnrichedEvent | null {
+    const shaped = shapeErrorEvent(error, config, this.config.getPrivacy());
+    const ignore = this.config.getConfig()?.options?.errors?.ignore;
+    const { error_type, error_message } = shaped.attributes;
+    if (isIgnoredError({ type: error_type, message: error.message, sentMessage: error_message }, ignore)) {
+      this.logger.log("[errors-events-listener.buildEvent] left out by options.errors.ignore");
+      return null;
+    }
+    return this.enricher.enrich(shaped);
   }
 
-  queueEvent(event: EnrichedEvent) {
+  queueEvent(event: EnrichedEvent | null) {
     try {
       this.logger.log("[errors-events-listener.queueEvent] called");
 
