@@ -68,6 +68,7 @@ export { shouldIgnoreUrl, type IgnoreUrlOptions } from "./events/network/url-fil
 export { shapeNetworkEvent, formatNetworkHeaders, type NetworkShapeContext } from "./events/network/shape";
 export {
   shapeErrorEvent,
+  shapeErrorEventUnlessIgnored,
   parseErrorStack,
   type StackFrame,
   type ErrorCaptureOptions,

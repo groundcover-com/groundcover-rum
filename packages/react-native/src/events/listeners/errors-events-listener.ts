@@ -2,8 +2,7 @@ import {
   BaseListener,
   coerceToError,
   handleError,
-  isIgnoredError,
-  shapeErrorEvent,
+  shapeErrorEventUnlessIgnored,
   msToNs,
   type ListenerDeps,
   type BaseEvent,
@@ -255,19 +254,19 @@ export class ErrorsEventsListener extends BaseListener<RNExtraEventType> {
     }
   }
 
-  // Null when `options.errors.ignore` leaves the error out. Checked after the
-  // event is shaped, so a pattern can match the message as sent (masked) too.
+  // Null when `options.errors.ignore` leaves the error out.
   buildEvent(
     error: Error,
     config?: ErrorCaptureOptions,
     timestamp?: number
   ): DedupeableEvent<CoreEventType | RNExtraEventType> | null {
-    const shaped = shapeErrorEvent(error, config, this.config.getPrivacy());
-    const ignore = this.config.getConfig()?.options?.errors?.ignore;
-    const { error_type, error_message } = shaped.attributes;
-    if (isIgnoredError({ type: error_type, message: error.message, sentMessage: error_message }, ignore)) {
-      return null;
-    }
+    const shaped = shapeErrorEventUnlessIgnored(
+      error,
+      config,
+      this.config.getPrivacy(),
+      this.config.getConfig()?.options?.errors?.ignore
+    );
+    if (!shaped) return null;
     return this.enricher.enrich({ ...shaped, timestamp });
   }
 

@@ -355,6 +355,10 @@ describe("SDK public API (index.ts)", () => {
     describe("options.errors.ignore", () => {
       const sentMessages = () => addEventSpy.mock.calls.map(([event]) => event.attributes?.error_message);
 
+      afterEach(() => {
+        vi.unstubAllGlobals();
+      });
+
       it("leaves out uncaught errors, rejections and captureException that match, and sends the rest", () => {
         class FakePromiseRejectionEvent extends Event {
           constructor(readonly reason: unknown) {
@@ -370,7 +374,6 @@ describe("SDK public API (index.ts)", () => {
         window.dispatchEvent(new FakePromiseRejectionEvent(new DOMException("The user aborted", "AbortError")));
         sdk.captureException(new Error("ResizeObserver loop completed"));
         sdk.captureException(new Error("checkout failed"));
-        vi.unstubAllGlobals();
 
         expect(sentMessages()).toEqual(["checkout failed"]);
       });

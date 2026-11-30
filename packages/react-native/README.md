@@ -397,9 +397,11 @@ patterns matches it:
   groundcover shows it after masking. So `/^AbortError:/` leaves out every `AbortError`, and a
   message copied from groundcover, `[REDACTED]` included, matches.
 - **What it covers**: uncaught errors, unhandled rejections, `captureException`, fatal JavaScript
-  errors, and native crashes (by their type, such as `SIGABRT` or `NSInvalidArgumentException`, and
-  message), which are matched when they are sent on the next launch. App hangs and error-level
-  console logs are not affected.
+  errors, and native crashes, which are matched when they are sent on the next launch. A native
+  crash's type is the exception or signal name on iOS (`NSInvalidArgumentException`, `SIGABRT`) and
+  the exception's full class name on Android (`java.lang.IllegalStateException`). An Android ANR
+  that ended the app is sent as a crash too (`ANR: Application not responding`), so patterns apply
+  to it. Hangs the app recovers from and error-level console logs are not affected.
 - **An exception left out is gone**: it never reaches `beforeSend` or `enrichEvent` and isn't
   counted by deduplication. A fatal JavaScript error left out isn't saved for the next launch, and
   a native crash left out is discarded, not retried.
@@ -414,7 +416,8 @@ options: {
     ignore: [
       "Network request failed",  // part of the message
       /^AbortError:/,            // by type
-      /^SIGPIPE:/,               // a native crash, by type
+      /^SIGPIPE:/,               // an iOS native crash, by type
+      /^java\.lang\.IllegalStateException: Fragment/, // an Android one
     ],
   },
 }

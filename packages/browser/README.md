@@ -505,6 +505,7 @@ event.
 flowchart TD
     L["Listeners (events/listeners)<br/>dom · network · errors · logs<br/>navigation · pageload · performance · replay"]
     R["Privacy redaction<br/>(getPrivacy) — bodies, headers,<br/>query params, logs, errors"]
+    IG{"exception matches<br/>errors.ignore?"}
     EI["Internal enrichment<br/>id · span/trace ids · timestamps · location"]
     BS{"beforeSend(event)<br/>returns false?"}
     DROP["✗ dropped"]
@@ -513,7 +514,8 @@ flowchart TD
     T["transporter<br/>gzip (transport.compression)"]
     I[("groundcover intake")]
 
-    L --> R --> EI --> BS
+    L --> R --> IG -- "no" --> EI --> BS
+    IG -- "yes" --> DROP
     BS -- "false" --> DROP
     BS -- "keep" --> EN --> P --> T --> I
 ```

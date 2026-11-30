@@ -49,12 +49,31 @@ describe("isIgnoredError", () => {
     }
   });
 
+  it("keeps a /y RegExp anchored at the start of the text", () => {
+    expect(isIgnoredError(error(), [/reading/y])).toBe(false);
+    expect(isIgnoredError(error(), [/TypeError:/y])).toBe(true);
+  });
+
+  it("never moves the lastIndex of the app's own RegExp", () => {
+    const shared = /Cannot/g;
+    shared.lastIndex = 5;
+    expect(isIgnoredError(error(), [shared])).toBe(true);
+    expect(isIgnoredError(error({ message: "unrelated" }), [shared])).toBe(false);
+    expect(shared.lastIndex).toBe(5);
+  });
+
+  it("works with a frozen /g RegExp", () => {
+    const frozen = Object.freeze(/Cannot read/g);
+    expect(isIgnoredError(error(), [frozen])).toBe(true);
+    expect(isIgnoredError(error(), [frozen])).toBe(true);
+  });
+
   it("never matches an empty string or a value that isn't a pattern", () => {
     expect(isIgnoredError(error(), [""])).toBe(false);
     expect(isIgnoredError(error(), [42, null, {}] as never)).toBe(false);
   });
 
-  it("leaves the error in when a pattern throws", () => {
+  it("skips a pattern that throws and still applies the others", () => {
     const hostile = /x/;
     Object.defineProperty(hostile, "test", {
       value: () => {
@@ -62,5 +81,6 @@ describe("isIgnoredError", () => {
       },
     });
     expect(isIgnoredError(error(), [hostile])).toBe(false);
+    expect(isIgnoredError(error(), [hostile, "reading 'id'"])).toBe(true);
   });
 });
