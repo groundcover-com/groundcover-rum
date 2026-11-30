@@ -179,11 +179,11 @@ How errors are reported. From `2.3.0`.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `deduplication.enabled` | `boolean` | `true` | Merge repeats of the same error within a batch. `false` sends every occurrence. `deduplication: false` is shorthand for `{ enabled: false }`. |
-| `ignore` | `Array<string \| RegExp>` | — | Exceptions not to send; see [Leaving out exceptions](#leaving-out-exceptions). |
+| `ignore` | `Array<string \| RegExp>` | — | Exceptions not to send; see [Leaving out exceptions](#leaving-out-exceptions). From `2.4.0`. |
 
 #### Leaving out exceptions
 
-`errors.ignore` lists exceptions you don't want reported, such as requests the app cancels on
+From `2.4.0`. `errors.ignore` lists exceptions you don't want reported, such as requests the app cancels on
 purpose or errors you already know about and can't act on. An exception is not sent when one of the
 patterns matches it:
 
