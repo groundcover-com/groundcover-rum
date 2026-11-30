@@ -4,6 +4,28 @@ All notable changes to `@groundcover/browser` are documented here. This project 
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [2.3.2] — 2026-11-30
+
+Errors that Safari and every browser on iOS hide as "Script error." are now reported; see Fixed. The
+same code as `2.3.2-rc.0`, now published under `latest`.
+
+### Fixed
+
+- **Errors Safari hides as "Script error." are reported.** Safari and every browser on iOS hide an
+  error thrown in a `setTimeout`, `setInterval`, `requestAnimationFrame` or event-listener callback,
+  or passed to `reportError()`, when the script is served from another origin, even with
+  `crossorigin` and CORS headers, so those errors never reached groundcover. The SDK now runs those
+  callbacks inside a try/catch and notes values passed to `reportError`, and reports such errors
+  with their real type, message and stack. The error is rethrown unchanged, an error is never sent
+  twice, and errors from third-party scripts loaded without `crossorigin`, which every browser
+  hides, are left out (so load your own scripts from another origin with `crossorigin` and CORS
+  headers). Callbacks registered before `init` aren't covered, and React 19's errors are covered
+  when `init` runs before `react-dom` loads, which frameworks such as Next.js don't allow.
+
+## [2.3.2-rc.0] — 2026-11-29
+
+Release candidate for `2.3.2`, published under the `rc` tag. Its changes are listed under `2.3.2`.
+
 ## [2.3.1] — 2026-11-29
 
 A visit the user leaves before interacting is now sent when the page was visible or caught an
