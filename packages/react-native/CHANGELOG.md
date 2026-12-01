@@ -4,6 +4,20 @@ All notable changes to `@groundcover/react-native` are documented here. This pro
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.0.1-rc.12] — 2026-12-01
+
+### Added
+
+- **`options.errors.ignore` leaves out exceptions you don't want reported.** Pass strings and
+  regular expressions: an exception is not sent when a string is part of its message
+  (case-sensitive) or a regular expression matches it. Each pattern is tried against the message as
+  thrown, against `"<type>: <message>"` (so `/^AbortError:/` leaves out every `AbortError`), and
+  against the message as groundcover shows it after masking, so a message copied from groundcover
+  works. It applies to uncaught errors, unhandled rejections, `captureException`, fatal JavaScript
+  errors and native crashes (an Android ANR that ended the app counts as a crash); hangs the app
+  recovers from and error-level logs are not affected. An exception left out never reaches
+  `beforeSend`. It can be changed at runtime with `updateConfig`.
+
 ## [0.0.1-rc.11] — 2026-11-25
 
 ### Fixed
