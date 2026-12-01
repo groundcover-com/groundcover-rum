@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { resolvePrivacy } from "../../privacy/config";
-import { parseErrorStack, shapeErrorEvent } from "./shape-error";
+import { parseErrorStack, shapeErrorEvent, shapeErrorEventUnlessIgnored } from "./shape-error";
 import { coerceToError } from "./coerce-error";
 
 describe("parseErrorStack", () => {
@@ -130,5 +130,31 @@ describe("shapeErrorEvent", () => {
       expect(shapeErrorEvent(new Error("x"), undefined, allow).attributes?.error_metadata).toBeUndefined();
       expect(shapeErrorEvent(coerceToError("x"), undefined, allow).attributes?.error_metadata).toBeUndefined();
     });
+  });
+});
+
+describe("shapeErrorEventUnlessIgnored", () => {
+  const masking = (redact = vi.fn(() => undefined)) => ({ redact, privacy: resolvePrivacy({ privacy: { redact } }) });
+
+  it("shapes an error no pattern matches, as shapeErrorEvent does", () => {
+    const { privacy } = masking();
+    const error = new Error("checkout failed");
+    expect(shapeErrorEventUnlessIgnored(error, undefined, privacy, ["boom"])).toEqual(
+      shapeErrorEvent(error, undefined, privacy)
+    );
+    expect(shapeErrorEventUnlessIgnored(error, undefined, privacy, undefined)).not.toBeNull();
+  });
+
+  it("leaves out an error its raw message matches without shaping it: the redact hook never runs", () => {
+    const { privacy, redact } = masking();
+    expect(shapeErrorEventUnlessIgnored(new TypeError("token=abc123 expired"), undefined, privacy, [/^TypeError: token=abc/])).toBeNull();
+    expect(redact).not.toHaveBeenCalled();
+  });
+
+  it("leaves out an error its masked message matches", () => {
+    const { privacy, redact } = masking();
+    const shaped = shapeErrorEventUnlessIgnored(new Error("refresh token=abc123"), undefined, privacy, ["refresh token=[REDACTED]"]);
+    expect(shaped).toBeNull();
+    expect(redact).toHaveBeenCalled();
   });
 });

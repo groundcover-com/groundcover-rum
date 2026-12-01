@@ -2,7 +2,7 @@ import {
   BaseListener,
   coerceToError,
   handleError,
-  shapeErrorEvent,
+  shapeErrorEventUnlessIgnored,
   msToNs,
   type ListenerDeps,
   type BaseEvent,
@@ -114,6 +114,9 @@ export class ErrorsEventsListener extends BaseListener<RNExtraEventType> {
   captureFatal(error: unknown, atMs: number): void {
     try {
       const event = this.buildEvent(coerceToError(error), { handled: false }, msToNs(atMs));
+      // Left out by `options.errors.ignore`: not saved either, so it isn't sent on the next
+      // launch. What is already queued is still flushed below.
+      if (!event) return;
       const id = event.id;
       this.eventsPool.addEvent(event, accepted => this.persistFatal(id, accepted, event.dedup));
     } finally {
@@ -251,16 +254,24 @@ export class ErrorsEventsListener extends BaseListener<RNExtraEventType> {
     }
   }
 
+  // Null when `options.errors.ignore` leaves the error out.
   buildEvent(
     error: Error,
     config?: ErrorCaptureOptions,
     timestamp?: number
-  ): DedupeableEvent<CoreEventType | RNExtraEventType> {
-    const shaped = shapeErrorEvent(error, config, this.config.getPrivacy());
+  ): DedupeableEvent<CoreEventType | RNExtraEventType> | null {
+    const shaped = shapeErrorEventUnlessIgnored(
+      error,
+      config,
+      this.config.getPrivacy(),
+      this.config.getConfig()?.options?.errors?.ignore
+    );
+    if (!shaped) return null;
     return this.enricher.enrich({ ...shaped, timestamp });
   }
 
-  queueEvent(event: EnrichedEvent<CoreEventType | RNExtraEventType>): void {
+  queueEvent(event: EnrichedEvent<CoreEventType | RNExtraEventType> | null): void {
+    if (!event) return;
     try {
       this.eventsPool.addEvent(event);
     } catch (error) {

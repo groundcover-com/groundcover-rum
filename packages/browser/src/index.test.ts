@@ -352,6 +352,57 @@ describe("SDK public API (index.ts)", () => {
       });
     });
 
+    describe("options.errors.ignore", () => {
+      const sentMessages = () => addEventSpy.mock.calls.map(([event]) => event.attributes?.error_message);
+
+      afterEach(() => {
+        vi.unstubAllGlobals();
+      });
+
+      it("leaves out uncaught errors, rejections and captureException that match, and sends the rest", () => {
+        class FakePromiseRejectionEvent extends Event {
+          constructor(readonly reason: unknown) {
+            super("unhandledrejection");
+          }
+        }
+        vi.stubGlobal("PromiseRejectionEvent", FakePromiseRejectionEvent);
+        sdk.updateConfig({ options: { errors: { ignore: ["ResizeObserver loop", /^AbortError:/] } } });
+
+        window.dispatchEvent(
+          new ErrorEvent("error", { error: new Error("ResizeObserver loop limit exceeded"), message: "x" })
+        );
+        window.dispatchEvent(new FakePromiseRejectionEvent(new DOMException("The user aborted", "AbortError")));
+        sdk.captureException(new Error("ResizeObserver loop completed"));
+        sdk.captureException(new Error("checkout failed"));
+
+        expect(sentMessages()).toEqual(["checkout failed"]);
+      });
+
+      it("matches the message as sent after masking, and as thrown", () => {
+        // Without a pattern, the message is sent masked.
+        sdk.captureException(new Error("Refresh failed: token=abc123"));
+        expect(sentMessages()).toEqual(["Refresh failed: token=[REDACTED]"]);
+        addEventSpy.mockClear();
+
+        sdk.updateConfig({ options: { errors: { ignore: ["Refresh failed: token=[REDACTED]"] } } });
+        sdk.captureException(new Error("Refresh failed: token=abc123"));
+        expect(addEventSpy).not.toHaveBeenCalled();
+
+        sdk.updateConfig({ options: { errors: { ignore: ["token=abc123"] } } });
+        sdk.captureException(new Error("Refresh failed: token=abc123"));
+        expect(addEventSpy).not.toHaveBeenCalled();
+      });
+
+      it("sends every error again once the patterns are cleared", () => {
+        sdk.updateConfig({ options: { errors: { ignore: ["boom"] } } });
+        sdk.captureException(new Error("boom"));
+        sdk.updateConfig({ options: { errors: { ignore: [] } } });
+        sdk.captureException(new Error("boom"));
+
+        expect(sentMessages()).toEqual(["boom"]);
+      });
+    });
+
     describe("rejection events that aren't PromiseRejectionEvents", () => {
       it("reports a Bluebird-style rejection by its reason", () => {
         const reason = new TypeError("quota exceeded");

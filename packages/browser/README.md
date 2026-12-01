@@ -179,6 +179,44 @@ How errors are reported. From `2.3.0`.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `deduplication.enabled` | `boolean` | `true` | Merge repeats of the same error within a batch. `false` sends every occurrence. `deduplication: false` is shorthand for `{ enabled: false }`. |
+| `ignore` | `Array<string \| RegExp>` | — | Exceptions not to send; see [Leaving out exceptions](#leaving-out-exceptions). From `2.4.0`. |
+
+#### Leaving out exceptions
+
+From `2.4.0`. `errors.ignore` lists exceptions you don't want reported, such as requests the app cancels on
+purpose or errors you already know about and can't act on. An exception is not sent when one of the
+patterns matches it:
+
+- **A string** matches when it is part of the message, case-sensitive. An empty string is skipped,
+  since it would match every exception.
+- **A regular expression** matches as `test()` does. Add the `i` flag to ignore case.
+- **Each pattern is tried three ways**: against the message as thrown, against
+  `"<type>: <message>"` (`"TypeError: Failed to fetch"`), and against the message as groundcover
+  shows it after [masking](#privacy--data-masking). So `/^AbortError:/` leaves out every
+  `AbortError`, and a message copied from groundcover, `[REDACTED]` included, matches.
+- **What it covers**: uncaught errors, unhandled rejections and `captureException`. Error-level
+  console logs are not affected.
+- **An exception left out is gone**: it never reaches `beforeSend` or `enrichEvent`, isn't counted
+  by deduplication, and doesn't make a [visit without interaction](#visits-without-interaction) go
+  out.
+
+`updateConfig({ options: { errors: { ignore } } })` replaces the list; `ignore: []` sends every
+exception again. A value that isn't an array is ignored with a console warning, as are entries that
+aren't a string or a regular expression.
+
+```ts
+options: {
+  errors: {
+    ignore: [
+      "ResizeObserver loop",        // part of the message
+      /^AbortError:/,               // by type
+      /^Loading chunk \d+ failed/,  // a regular expression on the message
+    ],
+  },
+}
+```
+
+#### Deduplication
 
 An error loop can send the same exception, or log the same error, thousands of times. With
 deduplication on, a repeat of an exception or an error-level log that is still waiting in the current
@@ -467,6 +505,7 @@ event.
 flowchart TD
     L["Listeners (events/listeners)<br/>dom · network · errors · logs<br/>navigation · pageload · performance · replay"]
     R["Privacy redaction<br/>(getPrivacy) — bodies, headers,<br/>query params, logs, errors"]
+    IG{"exception matches<br/>errors.ignore?"}
     EI["Internal enrichment<br/>id · span/trace ids · timestamps · location"]
     BS{"beforeSend(event)<br/>returns false?"}
     DROP["✗ dropped"]
@@ -475,7 +514,8 @@ flowchart TD
     T["transporter<br/>gzip (transport.compression)"]
     I[("groundcover intake")]
 
-    L --> R --> EI --> BS
+    L --> R --> IG -- "no" --> EI --> BS
+    IG -- "yes" --> DROP
     BS -- "false" --> DROP
     BS -- "keep" --> EN --> P --> T --> I
 ```
@@ -484,12 +524,13 @@ flowchart TD
 
 1. **Capture** — a listener builds the raw event.
 2. **Redact** — sensitive payload is masked per the resolved [`privacy`](#privacy--data-masking) config.
-3. **Enrich (internal)** — the SDK stamps id / span & trace ids / timestamps / `location` (location query params are redacted here too).
-4. **`beforeSend(event)`** — your hook; return `false` to **drop** the event. Receives the fully-redacted, enriched event.
-5. **`enrichEvent(event)`** — your hook; mutate or replace the event before it’s buffered.
-6. **Deduplicate (exceptions and error-level logs)** — a repeat of one already in the current batch is counted instead of buffered again; see [`options.errors`](#optionserrors).
-7. **Batch** — buffered in the events pool, flushed at `transport.batchSize` (a merged error counts once) or `transport.batchTimeout`.
-8. **Send** — gzipped (`transport.compression`) and delivered to intake.
+3. **Leave out (exceptions)** — an exception `options.errors.ignore` matches is dropped here, before the hooks; see [Leaving out exceptions](#leaving-out-exceptions).
+4. **Enrich (internal)** — the SDK stamps id / span & trace ids / timestamps / `location` (location query params are redacted here too).
+5. **`beforeSend(event)`** — your hook; return `false` to **drop** the event. Receives the fully-redacted, enriched event.
+6. **`enrichEvent(event)`** — your hook; mutate or replace the event before it’s buffered.
+7. **Deduplicate (exceptions and error-level logs)** — a repeat of one already in the current batch is counted instead of buffered again; see [`options.errors`](#optionserrors).
+8. **Batch** — buffered in the events pool, flushed at `transport.batchSize` (a merged error counts once) or `transport.batchTimeout`.
+9. **Send** — gzipped (`transport.compression`) and delivered to intake.
 
 Supporting pieces:
 

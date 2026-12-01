@@ -139,6 +139,17 @@ export interface ErrorReportingOptions {
    * `false` / `true` is shorthand for `{ enabled: false }` / `{ enabled: true }`.
    */
   deduplication?: ErrorDeduplicationOptions | boolean;
+  /**
+   * Exceptions to leave out. An exception is not sent when one of these
+   * matches its message: a string when the message contains it (case-sensitive),
+   * a RegExp when it matches. Each pattern is tried against the message as
+   * thrown, as `"<type>: <message>"` (`"TypeError: x is undefined"`), and as
+   * the message is sent after masking, so one copied from groundcover matches
+   * too. Applies to uncaught errors, unhandled rejections, `captureException`
+   * and, where the platform reports them, crashes; error-level logs are not
+   * affected. Default none.
+   */
+  ignore?: Array<string | RegExp>;
 }
 
 // `TEvent` is the platform's event type — the shape `beforeSend` / `enrichEvent`
@@ -174,7 +185,7 @@ export interface SDKOptions<
   tracing?: TracingOptions;
   /** Batching & delivery of outgoing events; see {@link TransportOptions}. */
   transport?: TransportOptions;
-  /** How errors are reported: merging of repeated exceptions and error-level logs; see {@link ErrorReportingOptions}. */
+  /** How errors are reported: merging of repeated exceptions and error-level logs, and exceptions to leave out; see {@link ErrorReportingOptions}. */
   errors?: ErrorReportingOptions;
   /**
    * Target maximum wall-clock duration of a session, in ms. Enforced LAZILY on activity, so NOT

@@ -310,6 +310,33 @@ describe("drainNativeCrashReports", () => {
     }
   });
 
+  it("leaves out a crash options.errors.ignore matches, and acks it so it does not retry forever", async () => {
+    const native = nativeStub([
+      record({ id: "ignored-by-message", errorMessage: "Attempted to dereference garbage pointer" }),
+      record({ id: "ignored-by-type", errorType: "SIGABRT", errorMessage: "abort() called" }),
+      record({ id: "kept", errorType: "NSInvalidArgumentException", errorMessage: "unrecognized selector" }),
+    ]);
+    const beforeSend = vi.fn(() => true);
+
+    await drain(native, configManager({ beforeSend, errors: { ignore: ["garbage pointer", /^SIGABRT:/] } }));
+
+    const messages = sentBatches(fetchMock).flatMap((batch) => batch.events.map((e) => e.attributes?.error_message));
+    expect(messages).toEqual(["unrecognized selector"]);
+    // Left out before the hooks, as on the live path.
+    expect(beforeSend).toHaveBeenCalledOnce();
+    const acked = vi.mocked(native.clearPendingCrashReports).mock.calls.flatMap(([ids]) => ids);
+    expect(acked).toEqual(expect.arrayContaining(["ignored-by-message", "ignored-by-type", "kept"]));
+  });
+
+  it("matches a crash's message as sent after masking", async () => {
+    const native = nativeStub([record({ errorMessage: "request failed: token=abc123" })]);
+
+    await drain(native, configManager({ errors: { ignore: ["request failed: token=[REDACTED]"] } }));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(native.clearPendingCrashReports).toHaveBeenCalledWith(["crash-1"]);
+  });
+
   it("applies beforeSend, and acks a dropped report so it does not retry forever", async () => {
     const native = nativeStub([record()]);
 

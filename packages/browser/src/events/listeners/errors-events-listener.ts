@@ -4,7 +4,7 @@ import { EnrichedEvent } from "@groundcover/rum-core/events/types";
 
 import { BaseListener } from "@groundcover/rum-core/events/listeners/base-listener";
 import {
-  shapeErrorEvent,
+  shapeErrorEventUnlessIgnored,
   type ErrorCaptureOptions,
 } from "@groundcover/rum-core/events/errors/shape-error";
 import {
@@ -68,13 +68,22 @@ export class ErrorsEventsListener extends BaseListener {
     }
   }
 
-  buildEvent(error: Error, config?: ErrorCaptureOptions) {
-    return this.enricher.enrich(
-      shapeErrorEvent(error, config, this.config.getPrivacy())
+  // Null when `options.errors.ignore` leaves the error out.
+  buildEvent(error: Error, config?: ErrorCaptureOptions): EnrichedEvent | null {
+    const shaped = shapeErrorEventUnlessIgnored(
+      error,
+      config,
+      this.config.getPrivacy(),
+      this.config.getConfig()?.options?.errors?.ignore
     );
+    if (!shaped) {
+      this.logger.log("[errors-events-listener.buildEvent] left out by options.errors.ignore");
+      return null;
+    }
+    return this.enricher.enrich(shaped);
   }
 
-  queueEvent(event: EnrichedEvent) {
+  queueEvent(event: EnrichedEvent | null) {
     try {
       this.logger.log("[errors-events-listener.queueEvent] called");
 

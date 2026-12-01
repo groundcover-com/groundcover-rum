@@ -1,6 +1,7 @@
 import {
   EventEnricher,
   msToNs,
+  isIgnoredError,
   isUsableEvent,
   redactObject,
   redactText,
@@ -134,11 +135,30 @@ async function reportOne(record: PendingCrashRecord | PendingJsFatal, deps: Drai
     idGenerator: deps.idGenerator,
   });
 
+  const attributes = buildAttributes(record, deps.config.getPrivacy());
+  // Left out by `options.errors.ignore`, matched as a JS error is: by its type and its message
+  // as recorded and as sent. The native layer recorded it without the app's config, so this is
+  // the first place the patterns can apply. Acked, or it would be retried on every launch. (A
+  // JS fatal was matched when it was captured, and one left out was never saved.)
+  const ignore = deps.config.getConfig()?.options?.errors?.ignore;
+  if (
+    isIgnoredError(
+      {
+        type: attributes.error_type,
+        message: record.errorMessage || attributes.error_message,
+        sentMessage: attributes.error_message,
+      },
+      ignore
+    )
+  ) {
+    return true;
+  }
+
   let event = enricher.enrich<RNEventType>({
     type: "exception",
     // WHEN IT CRASHED, not when we got around to reporting it.
     timestamp: msToNs(record.crashEpochMs),
-    attributes: buildAttributes(record, deps.config.getPrivacy()),
+    attributes,
   });
 
   // The pool applies these on addEvent; this path bypasses the pool, so it has

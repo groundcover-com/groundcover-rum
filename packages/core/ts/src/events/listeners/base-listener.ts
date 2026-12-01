@@ -34,7 +34,8 @@ export abstract class BaseListener<TExtra extends string = string> {
 
   abstract handleEvent(...args: unknown[]): void;
 
-  abstract buildEvent(...args: unknown[]): EnrichedEvent<CoreEventType | TExtra>;
+  // Null when the signal is left out by config (an exception `options.errors.ignore` matches).
+  abstract buildEvent(...args: unknown[]): EnrichedEvent<CoreEventType | TExtra> | null;
 
   abstract queueEvent(event: EnrichedEvent<CoreEventType | TExtra>): void;
 
