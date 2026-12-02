@@ -9,7 +9,7 @@ import { getLocalStoragePlatform } from "../platform/web-platform";
 //
 // It holds as little as the report needs: the batch envelope with the user's
 // id only (no name or email), the page's view as the SDK already sends it
-// (redacted), and the last action as the DOM listener already sends it.
+// (redacted), and timestamps. What the user did is in the session's events.
 
 /** A snapshot this old is deleted unsent: nobody is looking for that crash any more. */
 export const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -23,8 +23,6 @@ export interface PageSnapshot {
   session: SessionAttributes;
   /** The page's view, as its events carry it. */
   view?: LocationAttributes;
-  /** The last thing the user did on the page. */
-  lastAction?: { type: string; target: string };
   /** When the page started and when it was last recorded, ms since the epoch. */
   startedAt: number;
   lastSeenAt: number;

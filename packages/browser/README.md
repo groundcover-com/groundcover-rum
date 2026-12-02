@@ -559,9 +559,10 @@ that page was seen.
 
 - **What it says:** `error_metadata.found_by` is `same-tab` when the tab loaded the app again after
   the death, such as on a reload, and `later-visit` otherwise.
-  `error_metadata.last_action` is the last click or other DOM action the page recorded; the record
-  is written at most every 5 seconds, so the last few seconds can be missing.
-  `error_metadata.crash_report_id` is the dead page's id.
+  `error_metadata.crash_report_id` is the dead page's id, and `error_metadata.last_seen_at` the
+  last time the page recorded itself: when it was shown or hidden, and after the user's input at
+  most every 5 seconds, so the crash itself can be a little later. What the user did before it is
+  in the session's own events.
 - **Not crashes:** a page the user left, reloaded or closed; a page that was hidden when it died,
   such as a background tab the browser discarded; a page restored from the back/forward cache; and a
   page that's still open or hung, which still holds its lock (its hang arrives as an `AppHang` if it
@@ -586,7 +587,7 @@ that page was seen.
 
 Each page's record is under `gc_rum_page:<appId>:<pageId>` in `localStorage`. It holds the
 session's attributes (with the user's `id` only, no other user fields), the current view (path,
-URL and title, as events send them), the last action's type and selector, and timestamps. It's
+URL and title, as events send them) and timestamps, and no events. It's
 deleted when the page leaves or is reported, or after 7 days unsent, and clearing the user with
 `updateConfig({ user: null })` deletes every record of the app. The tab's latest page id is kept
 under `gc_rum_tab_page:<appId>` in `sessionStorage`, and how many hangs the session has sent under

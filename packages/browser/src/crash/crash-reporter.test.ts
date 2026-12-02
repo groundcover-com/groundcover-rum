@@ -17,7 +17,6 @@ const dead = (pageId: string, overrides: Partial<PageSnapshot> = {}): PageSnapsh
   pageId,
   session: { session_id: "dead-session", session_start_time: 5, user: { id: "u-1" }, "service.name": APP },
   view: VIEW,
-  lastAction: { type: "click", target: "button#pay" },
   startedAt: NOW - 60_000,
   lastSeenAt: NOW - 10_000,
   visible: true,
@@ -105,10 +104,9 @@ describe("CrashReporter", () => {
         "error_metadata.crash_report_id": "p1",
         "error_metadata.page_started_at": NOW - 60_000,
         "error_metadata.last_seen_at": NOW - 10_000,
-        "error_metadata.last_action.type": "click",
-        "error_metadata.last_action.target": "button#pay",
       },
     });
+    expect(Object.keys(event!.attributes).some((key) => key.includes("last_action"))).toBe(false);
     expect(store.read("p1")).toBeNull();
     expect(locks.isHeld(pageLockName(APP, "p1"))).toBe(false);
   });

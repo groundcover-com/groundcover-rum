@@ -36,8 +36,10 @@ test.afterEach(async () => {
 test.describe("RUM SDK | Page crashes", () => {
   test("a page that dies in its tab is reported when the tab loads the app again", async ({ page }) => {
     await open(page);
+    const shown = await ownSnapshot(page);
+    // The user's input records the page again, within 5 s.
     await page.getByText("Console Log").click();
-    const dead = await ownSnapshot(page, (snapshot) => snapshot.lastAction?.type === "click");
+    const dead = await ownSnapshot(page, (snapshot) => snapshot.lastSeenAt > shown.lastSeenAt);
     const deadSession = await sessionId(page);
 
     await die(page, playgroundUrl(collector, FLUSH_EACH));
@@ -57,7 +59,6 @@ test.describe("RUM SDK | Page crashes", () => {
       "error_metadata.detector": "next-load",
       "error_metadata.found_by": "same-tab",
       "error_metadata.crash_report_id": dead.pageId,
-      "error_metadata.last_action.type": "click",
       location: { path: "/" },
     });
     expect(event.timestamp).toBe(dead.lastSeenAt * 1e6);

@@ -163,7 +163,6 @@ export class CrashReporter {
         crash_report_id: snapshot.pageId,
         page_started_at: snapshot.startedAt,
         last_seen_at: snapshot.lastSeenAt,
-        ...(snapshot.lastAction ? { last_action: snapshot.lastAction } : {}),
       },
     };
   }

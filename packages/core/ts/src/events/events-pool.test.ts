@@ -204,52 +204,6 @@ describe("EventsPool", () => {
       );
     });
 
-    it("sends what drain adds in the same flush, holding full batches until then", () => {
-      const mockEvent = createMockEvent();
-
-      eventsPool.flush({
-        lifecycle: true,
-        drain: () => {
-          for (let i = 0; i < 7; i++) eventsPool.addEvent(mockEvent);
-        },
-      });
-      // One send carries all of them.
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      expect(mockSend.mock.calls[0]![0].events).toHaveLength(7);
-      expect(mockSend.mock.calls[0]![1]).toEqual({ lifecycle: true });
-    });
-
-    it("still sends when drain throws, and sends full batches again after", () => {
-      const mockEvent = createMockEvent();
-      expect(() =>
-        eventsPool.flush({
-          drain: () => {
-            eventsPool.addEvent(mockEvent);
-            throw new Error("a drain failed");
-          },
-        })
-      ).not.toThrow();
-      expect(mockSend).toHaveBeenCalledTimes(1);
-
-      for (let i = 0; i < 5; i++) eventsPool.addEvent(mockEvent);
-      expect(mockSend).toHaveBeenCalledTimes(2);
-    });
-
-    it("shows each accepted event to its observers, and stops once one is removed", () => {
-      const seen: string[] = [];
-      const remove = eventsPool.observeEnqueued((event) => seen.push(event.type));
-      eventsPool.observeEnqueued(() => {
-        throw new Error("an observer broke");
-      });
-
-      eventsPool.addEvent(createMockEvent());
-      expect(seen).toEqual(["custom"]);
-
-      remove();
-      eventsPool.addEvent(createMockEvent());
-      expect(seen).toEqual(["custom"]);
-    });
-
     it("should not crash when adding events rapidly", () => {
       const mockEvent = createMockEvent();
 

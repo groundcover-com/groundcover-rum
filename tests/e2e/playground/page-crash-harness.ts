@@ -33,7 +33,6 @@ export const DIE_HOOK = () => {
 export type Snapshot = {
   pageId: string;
   session: { session_id: string; user?: Record<string, unknown> };
-  lastAction?: { type: string; target: string };
   visible: boolean;
   lastSeenAt: number;
 };

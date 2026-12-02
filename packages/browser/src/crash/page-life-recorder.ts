@@ -1,11 +1,15 @@
-import type { BaseEvent, SessionAttributes } from "@groundcover/rum-core/events/types";
+import type { SessionAttributes } from "@groundcover/rum-core/events/types";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import type { LocationAttributes } from "../config/types";
 import { envelopeForSnapshot, type PageSnapshot, type PageSnapshotStore } from "./page-snapshot-store";
 import { pageLockName, webLocks, whenActivated, writeTabPage } from "./page-liveness";
 
-/** Actions and route changes update the snapshot at most this often. */
+/** The user's input and back/forward navigations update the snapshot at most this often. */
 export const SNAPSHOT_INTERVAL_MS = 5_000;
+
+// The user's input: they're still on the page, and it may change its route.
+const ACTIVITY_EVENTS = ["pointerdown", "keydown", "popstate"] as const;
+const ACTIVITY_OPTIONS: AddEventListenerOptions = { capture: true, passive: true };
 
 export interface PageLifeRecorderDeps {
   appId: string;
@@ -15,8 +19,6 @@ export interface PageLifeRecorderDeps {
   envelope: () => SessionAttributes;
   /** The page's view now, as its events carry it. */
   view: () => LocationAttributes | undefined;
-  /** Subscribes to the events the SDK accepts, already masked; returns the unsubscribe. */
-  observe: (listener: (event: BaseEvent) => void) => () => void;
 }
 
 // - waiting: started, but a prerendered page isn't shown yet.
@@ -30,14 +32,15 @@ type State = "waiting" | "recording" | "leaving" | "cached" | "stopped";
 // died: a snapshot in localStorage, kept while the page holds its Web Lock
 // (see page-liveness.ts).
 //
-// Written when the page is shown, when its visibility changes, and after
-// actions and route changes no more than once per 5 s, never inside the
-// interaction's own task. Deleted, and the lock let go, when the page is left:
+// Written when the page is shown, when its visibility changes, and after the
+// user's input (a pointer, a key, back or forward) no more than once per 5 s,
+// never inside the interaction's own task. It holds no events: what the user
+// did before a crash is in the session's own events. Deleted, and the lock let go, when the page is left:
 // on `beforeunload` as well as `pagehide`, since Firefox decides whether a page
 // can go in the back/forward cache before `pagehide` runs, and a page holding a
 // lock can't. A page restored from that cache takes its lock again and writes a
 // new snapshot. A page whose leave was cancelled (a "leave site?" prompt, a
-// download link) records again on the user's next action.
+// download link) records again on the user's next input.
 export class PageLifeRecorder {
   private readonly deps: PageLifeRecorderDeps;
   private readonly lockName: string;
@@ -48,10 +51,6 @@ export class PageLifeRecorder {
   private lock: Promise<(() => void) | null> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private lastWriteAt = Number.NEGATIVE_INFINITY;
-  private lastAction: { type: string; target: string } | undefined;
-  // The view of the latest action or route change, as its event carries it.
-  private eventView: LocationAttributes | undefined;
-  private unsubscribe: (() => void) | null = null;
   private cancelActivation: (() => void) | null = null;
 
   constructor(deps: PageLifeRecorderDeps) {
@@ -62,7 +61,7 @@ export class PageLifeRecorder {
   start(): void {
     if (this.state !== "stopped") return;
     this.state = "waiting";
-    this.unsubscribe = this.deps.observe((event) => this.noteEvent(event));
+    for (const type of ACTIVITY_EVENTS) window.addEventListener(type, this.onActivity, ACTIVITY_OPTIONS);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     window.addEventListener("beforeunload", this.onBeforeUnload);
     // Capture, so this runs before the SDK's own pagehide send.
@@ -82,37 +81,12 @@ export class PageLifeRecorder {
     this.state = "stopped";
     this.cancelActivation?.();
     this.cancelActivation = null;
-    this.unsubscribe?.();
-    this.unsubscribe = null;
+    for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, this.onActivity, ACTIVITY_OPTIONS);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("beforeunload", this.onBeforeUnload);
     window.removeEventListener("pagehide", this.onPageHide, true);
     window.removeEventListener("pageshow", this.onPageShow);
     this.detach();
-  }
-
-  /** An event the SDK accepted: an action or a route change updates the snapshot. */
-  noteEvent(event: BaseEvent): void {
-    try {
-      if (event.type !== "dom.event" && event.type !== "navigation") return;
-      const attributes = event.attributes as {
-        dom_event_type?: unknown;
-        dom_event_selector?: unknown;
-        location?: LocationAttributes;
-      };
-      if (attributes.location) this.eventView = attributes.location;
-      if (event.type === "dom.event") {
-        this.lastAction = {
-          type: typeof attributes.dom_event_type === "string" ? attributes.dom_event_type : "",
-          target: typeof attributes.dom_event_selector === "string" ? attributes.dom_event_selector : "",
-        };
-        // The user is still here: a leave they cancelled is over.
-        if (this.state === "leaving") this.state = "recording";
-      }
-      this.scheduleWrite();
-    } catch (error) {
-      handleError(error);
-    }
   }
 
   /** The envelope changed (the user, the session id): record it soon, or now. */
@@ -154,14 +128,11 @@ export class PageLifeRecorder {
   }
 
   private snapshot(): PageSnapshot {
-    const view = this.eventView ?? this.deps.view();
-    this.eventView = undefined;
     return {
       v: 1,
       pageId: this.deps.pageId,
       session: envelopeForSnapshot(this.deps.envelope()),
-      view,
-      ...(this.lastAction ? { lastAction: this.lastAction } : {}),
+      view: this.deps.view(),
       startedAt: this.startedAt,
       lastSeenAt: Date.now(),
       visible: document.visibilityState !== "hidden",
@@ -209,6 +180,16 @@ export class PageLifeRecorder {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
   }
+
+  private onActivity = (): void => {
+    try {
+      // The user is still here: a leave they cancelled is over.
+      if (this.state === "leaving") this.state = "recording";
+      this.scheduleWrite();
+    } catch (error) {
+      handleError(error);
+    }
+  };
 
   private onBeforeUnload = (): void => {
     try {

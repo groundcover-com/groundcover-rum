@@ -885,7 +885,7 @@ describe("SessionManager", () => {
       dispatch("visibilitychange");
 
       expect(sessionStateInstance.persistLastActivity).toHaveBeenCalledTimes(1);
-      expect(eventsPoolInstance.flush).toHaveBeenCalledWith({ lifecycle: true, drain: expect.any(Function) });
+      expect(eventsPoolInstance.flush).toHaveBeenCalledWith({ lifecycle: true });
 
       manager.destroy();
     });
@@ -924,22 +924,33 @@ describe("SessionManager", () => {
       dispatch("pagehide");
 
       expect(sessionStateInstance.persistLastActivity).toHaveBeenCalledTimes(1);
-      expect(eventsPoolInstance.flush).toHaveBeenCalledWith({ lifecycle: true, drain: expect.any(Function) });
+      expect(eventsPoolInstance.flush).toHaveBeenCalledWith({ lifecycle: true });
 
       manager.destroy();
     });
 
-    it("has the pool drain what listeners hold back into this send", () => {
+    it("drains what listeners hold back into the pool before the flush", () => {
       const manager = new SessionManager(validConfig);
 
       dispatch("pagehide");
 
-      // The pool runs the drain itself, holding its batch-size sends, so what
-      // it adds goes in this lifecycle send.
-      expect(mockDrainPending).not.toHaveBeenCalled();
-      const [{ drain }] = eventsPoolInstance.flush.mock.calls[0]! as [{ drain: () => void }];
-      drain();
       expect(mockDrainPending).toHaveBeenCalledTimes(1);
+      expect(mockDrainPending.mock.invocationCallOrder[0]).toBeLessThan(
+        eventsPoolInstance.flush.mock.invocationCallOrder[0]!
+      );
+
+      manager.destroy();
+    });
+
+    it("still flushes when the drain throws", () => {
+      const manager = new SessionManager(validConfig);
+      mockDrainPending.mockImplementationOnce(() => {
+        throw new Error("drain failed");
+      });
+
+      dispatch("visibilitychange");
+
+      expect(eventsPoolInstance.flush).toHaveBeenCalledWith({ lifecycle: true });
 
       manager.destroy();
     });

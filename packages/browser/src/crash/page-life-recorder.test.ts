@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BaseEvent } from "@groundcover/rum-core/events/types";
 import { FakeLockManager, installFakeLocks, settleLocks } from "../test-utils/fake-locks";
 import { PageLifeRecorder, SNAPSHOT_INTERVAL_MS } from "./page-life-recorder";
 import { PageSnapshotStore } from "./page-snapshot-store";
@@ -10,8 +9,8 @@ const PAGE = "page-1";
 const LOCK = pageLockName(APP, PAGE);
 const VIEW = { path: "/orders/#", url: "https://app.example.com/orders/1234", title: "Orders" };
 
-const click = (selector: string): BaseEvent =>
-  ({ type: "dom.event", attributes: { dom_event_type: "click", dom_event_selector: selector } }) as unknown as BaseEvent;
+// The user's input, as the page's window sees it.
+const press = (type = "pointerdown") => window.dispatchEvent(new Event(type));
 
 function setVisibility(state: "visible" | "hidden"): void {
   Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
@@ -24,9 +23,7 @@ describe("PageLifeRecorder", () => {
   let store: PageSnapshotStore;
   let recorder: PageLifeRecorder;
   let user: Record<string, unknown>;
-  // The events the SDK accepted, as the pool hands them to its observers.
-  let observers: Set<(event: BaseEvent) => void>;
-  const accept = (event: BaseEvent) => observers.forEach((listener) => listener(event));
+  let view: typeof VIEW;
 
   const start = () => {
     recorder = new PageLifeRecorder({
@@ -34,11 +31,7 @@ describe("PageLifeRecorder", () => {
       pageId: PAGE,
       store,
       envelope: () => ({ session_id: "session-a", session_start_time: 1, user }),
-      view: () => VIEW,
-      observe: (listener) => {
-        observers.add(listener);
-        return () => observers.delete(listener);
-      },
+      view: () => view,
     });
     recorder.start();
   };
@@ -52,7 +45,7 @@ describe("PageLifeRecorder", () => {
     uninstall = installFakeLocks(locks);
     store = new PageSnapshotStore(APP);
     user = { id: "u-1", email: "someone@example.com" };
-    observers = new Set();
+    view = VIEW;
   });
 
   afterEach(() => {
@@ -82,35 +75,45 @@ describe("PageLifeRecorder", () => {
     expect(sessionStorage.getItem(tabPageKey(APP))).toBe(PAGE);
   });
 
-  it("records the last action, no more than once per 5 s", async () => {
+  it("records again after the user's input, no more than once per 5 s", async () => {
     start();
     await settleLocks();
 
     vi.advanceTimersByTime(1_000);
-    accept(click("button#pay"));
+    press("pointerdown");
+    press("keydown");
     await settleLocks();
-    expect(store.read(PAGE)!.lastAction).toBeUndefined();
+    expect(store.read(PAGE)!.lastSeenAt).toBe(1_700_000_000_000);
 
     // 5 s after the first write.
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS - 1_000);
     await settleLocks();
-    expect(store.read(PAGE)).toMatchObject({
-      lastAction: { type: "click", target: "button#pay" },
-      lastSeenAt: 1_700_000_005_000,
-    });
+    expect(store.read(PAGE)!.lastSeenAt).toBe(1_700_000_005_000);
+    expect(store.read(PAGE)).not.toHaveProperty("lastAction");
   });
 
-  it("records a route change", async () => {
+  it("records the page's view after the user's input, outside the input's own task", async () => {
     start();
     await settleLocks();
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
-    const location = { path: "/orders/#", url: "https://app.example.com/orders/99", title: "Order" };
-    accept({ type: "navigation", attributes: { location } } as unknown as BaseEvent);
-    // Not inside the task that sent it.
+    // The click that changes the route: the app moves on in the same task.
+    press("pointerdown");
+    view = { path: "/orders/#", url: "https://app.example.com/orders/99", title: "Order" };
     expect(store.read(PAGE)!.lastSeenAt).toBe(1_700_000_000_000);
     vi.advanceTimersByTime(0);
     await settleLocks();
-    expect(store.read(PAGE)).toMatchObject({ lastSeenAt: 1_700_000_005_000, view: location });
+    expect(store.read(PAGE)).toMatchObject({ lastSeenAt: 1_700_000_005_000, view });
+  });
+
+  it("records a back or forward navigation", async () => {
+    start();
+    await settleLocks();
+    vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
+    view = { path: "/settings", url: "https://app.example.com/settings", title: "Settings" };
+    press("popstate");
+    vi.advanceTimersByTime(0);
+    await settleLocks();
+    expect(store.read(PAGE)!.view).toEqual(view);
   });
 
   it("records a visibility change at once", async () => {
@@ -124,7 +127,7 @@ describe("PageLifeRecorder", () => {
     expect(store.read(PAGE)!.visible).toBe(true);
   });
 
-  it("deletes its snapshot and lets the lock go on beforeunload, and records again on the next action", async () => {
+  it("deletes its snapshot and lets the lock go on beforeunload, and records again on the next input", async () => {
     start();
     await settleLocks();
 
@@ -140,12 +143,14 @@ describe("PageLifeRecorder", () => {
 
     // The leave was cancelled and the user goes on.
     setVisibility("visible");
+    await settleLocks();
+    expect(store.read(PAGE)).toBeNull();
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
-    accept(click("button#stay"));
+    press("keydown");
     vi.advanceTimersByTime(0);
     await settleLocks();
     expect(locks.isHeld(LOCK)).toBe(true);
-    expect(store.read(PAGE)!.lastAction).toEqual({ type: "click", target: "button#stay" });
+    expect(store.read(PAGE)!.visible).toBe(true);
   });
 
   it("deletes its snapshot on pagehide, and records again when the page is restored", async () => {
@@ -154,7 +159,7 @@ describe("PageLifeRecorder", () => {
 
     window.dispatchEvent(new Event("pagehide"));
     expect(store.read(PAGE)).toBeNull();
-    recorder.noteEvent(click("button#late"));
+    press("pointerdown");
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
     await settleLocks();
     expect(store.read(PAGE)).toBeNull();
@@ -180,7 +185,7 @@ describe("PageLifeRecorder", () => {
     expect(store.read(PAGE)).toBeNull();
     expect(locks.isHeld(LOCK)).toBe(false);
 
-    recorder.noteEvent(click("button#after"));
+    press("pointerdown");
     setVisibility("hidden");
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
     await settleLocks();
@@ -228,12 +233,5 @@ describe("PageLifeRecorder", () => {
     await settleLocks();
     expect(store.list().map((item) => item.pageId)).toEqual([PAGE]);
     expect(store.read(PAGE)!.session.user).toEqual({});
-  });
-
-  it("stops hearing the SDK's events on stop()", async () => {
-    start();
-    expect(observers.size).toBe(1);
-    recorder.stop();
-    expect(observers.size).toBe(0);
   });
 });

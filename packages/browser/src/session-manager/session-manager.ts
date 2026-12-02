@@ -112,9 +112,16 @@ export class SessionManager {
     const core = this.core;
     if (!core) return;
     core.session.persistLastActivity();
-    // What listeners still hold back goes in with this send, not in an
-    // ordinary one of its own that the page would cancel as it's left.
-    core.pool.flush({ lifecycle: true, drain: () => core.instrumentation.drainPending() });
+    // Replay frames and hangs still waiting for a send of their own go in with
+    // this one. (If they fill a batch, the pool sends that batch on its own,
+    // an ordinary send the page may not finish; a rare loss, accepted.)
+    // Guarded on its own: a failed drain must not cost the batch.
+    try {
+      core.instrumentation.drainPending();
+    } catch (error) {
+      handleError(error);
+    }
+    core.pool.flush({ lifecycle: true });
   }
 
   constructor(config: SDKConfigInput) {
@@ -261,8 +268,6 @@ export class SessionManager {
           store: crashStore,
           envelope: () => eventsPool.getSessionAttributes(),
           view: getCurrentView,
-          // Actions and route changes, as the SDK sends them (already masked).
-          observe: (listener) => eventsPool.observeEnqueued(listener),
         });
         pageLife.start();
       }

@@ -205,7 +205,10 @@ test.describe("RUM SDK | Main-thread hangs", () => {
       await readHeld;
       await route.abort().catch(() => {});
     });
-    await open(page);
+    // A batch the leave can't fill: the hang drained as the page goes must ride
+    // the leave's own send. One that fills a batch then is sent on its own and
+    // may not finish (an accepted loss, see flushOnHide).
+    await open(page, { transport: { batchSize: 1_000 } });
     test.skip(!(await hasLongAnimationFrames(page)), "the position read needs Long Animation Frames (Chromium)");
 
     await page.locator("#hang-3s").click();
