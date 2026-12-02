@@ -18,7 +18,8 @@ import {
   VideoOff,
   Tag,
   MessageSquare,
-  Layers
+  Layers,
+  Hourglass
 } from 'lucide-react'
 import './App.css'
 import { Button } from './components/ui/button.tsx'
@@ -38,6 +39,24 @@ import axios from 'axios'
 // asserts on both values.
 const ERROR_LOOP_COUNT = 50
 const ERROR_LOOP_MESSAGE = 'Unable to decode file'
+
+// Hangs and crashes (tests/e2e/playground/hangs.spec.ts, inp-attribution.spec.ts,
+// page-crash.spec.ts). Each blocks the main thread with a busy loop, as a slow
+// render or a heavy computation does.
+function blockMainThread(ms: number): void {
+  const end = performance.now() + ms
+  while (performance.now() < end) {
+    // busy
+  }
+}
+
+// Registered with addEventListener, not through React, so Long Animation
+// Frames credits this function itself. The marker string lets the e2e spec
+// find it in the minified bundle at the line and column the SDK sends.
+function blockFromNativeListener(): void {
+  console.debug('gc-native-hang-handler')
+  blockMainThread(3_000)
+}
 
 function App({ title }: { title?: string }) {
   const navigate = useNavigate()
@@ -105,6 +124,19 @@ function App({ title }: { title?: string }) {
       console.error('[playground] canvas draw failed:', error)
     }
   }, [])
+
+  useEffect(() => {
+    const button = document.getElementById('hang-native-3s')
+    button?.addEventListener('click', blockFromNativeListener)
+    return () => button?.removeEventListener('click', blockFromNativeListener)
+  }, [])
+
+  // A slow interaction for INP: the handler blocks, then React re-renders.
+  const [slowClicks, setSlowClicks] = useState(0)
+  const slowClick = () => {
+    blockMainThread(300)
+    setSlowClicks((count) => count + 1)
+  }
 
   // Draw once on mount so the canvas is never blank.
   useEffect(() => {
@@ -591,6 +623,37 @@ function App({ title }: { title?: string }) {
   return (
     <div className="flex flex-col gap-4 items-center">
       <h1 data-title={title}>{title}</h1>
+
+      {/* Hangs and crashes */}
+      <div className="flex flex-col items-center gap-2 p-4 border rounded-lg bg-sky-50">
+        <h3 className="font-semibold flex items-center gap-2">
+          <Hourglass className="w-4 h-4" />
+          Hangs and Crashes
+        </h3>
+        <div className="flex flex-wrap gap-2 justify-center">
+          <Button id="hang-1s" onClick={() => blockMainThread(1_000)} variant="outline" size="sm">
+            Block 1 s
+          </Button>
+          <Button id="hang-3s" onClick={() => blockMainThread(3_000)} variant="outline" size="sm">
+            Block 3 s
+          </Button>
+          <Button id="hang-native-3s" variant="outline" size="sm">
+            Block 3 s (native listener)
+          </Button>
+          <Button id="slow-click" onClick={slowClick} variant="outline" size="sm">
+            Slow Click ({slowClicks})
+          </Button>
+          <Button id="hold-alert" onClick={() => window.alert('Held open by the test')} variant="outline" size="sm">
+            Hold Alert
+          </Button>
+          <Button id="open-popup" onClick={() => window.open(window.location.href, '_blank')} variant="outline" size="sm">
+            Open Popup
+          </Button>
+          <Button id="freeze-forever" onClick={() => { for (;;) { /* frozen */ } }} variant="destructive" size="sm">
+            Freeze Forever
+          </Button>
+        </div>
+      </div>
 
       {/* Privacy Testing */}
       <div className="flex flex-col items-center gap-2 p-4 border rounded-lg bg-rose-50">

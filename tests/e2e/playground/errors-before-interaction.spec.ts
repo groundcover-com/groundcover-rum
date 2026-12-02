@@ -1,7 +1,6 @@
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { expect, test, type Page } from "@playwright/test";
 import { EventType } from "./utils";
+import { eventsOf, playgroundUrl, startCollector, type Collector } from "./collector";
 
 /**
  * Visits before the first interaction, end to end.
@@ -17,14 +16,13 @@ import { EventType } from "./utils";
  * (`openPlaygroundOutOfSight`): only the error can send those.
  *
  * Harness notes:
- * - The batches go to a collector stub this spec runs (the playground's
- *   `?gcdsn=` hook), not just to page.on("request"): the send happens while
- *   the page is being torn down, and the point is that it ARRIVES. The stub is
- *   on another origin than the page (127.0.0.1 vs localhost), and the SDK's
- *   `apikey` header makes the browser send a CORS preflight first, as against
- *   a real collector. That preflight is why the send must be a keepalive
- *   request: an ordinary one is cancelled with the page, after the stub sees
- *   the OPTIONS and before the POST. "OPTIONS but no POST" is that bug.
+ * - The batches go to a collector stub (./collector.ts), not just to
+ *   page.on("request"): the send happens while the page is being torn down,
+ *   and the point is that it ARRIVES. The stub is on another origin, so the
+ *   browser sends a CORS preflight first, as against a real collector. That
+ *   preflight is why the send must be a keepalive request: an ordinary one is
+ *   cancelled with the page, after the stub sees the OPTIONS and before the
+ *   POST. "OPTIONS but no POST" is that bug.
  * - No clicks, no pointer, no keys: any of them is an interaction and would
  *   open the gate the normal way. Errors are thrown from an injected script,
  *   which is an uncaught error like any other.
@@ -33,63 +31,14 @@ import { EventType } from "./utils";
  *   gate holds the heartbeat's send either way, so no result here depends on
  *   when it fires.
  */
-const BASE = process.env.PLAYGROUND_URL || "http://localhost:4173";
 const BATCH_TIMEOUT_MS = 10_000; // SDK default transport.batchTimeout
 // Real time for an in-flight send to reach the stub before asserting none did.
 const SETTLE_MS = 1_000;
 const LOAD_ERROR = "Failed to load level data";
 
-type ReceivedBatch = {
-  sessionAttributes?: { session_id?: string };
-  events?: Array<{ type: string; attributes?: Record<string, unknown> }>;
-};
-
-type Collector = { origin: string; batches: ReceivedBatch[]; close: () => Promise<void> };
-
-async function startCollector(): Promise<Collector> {
-  const batches: ReceivedBatch[] = [];
-  const server: Server = createServer((request, response) => {
-    response.setHeader("Access-Control-Allow-Origin", "*");
-    response.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-    response.setHeader("Access-Control-Allow-Headers", "content-type, content-encoding, apikey");
-    if (request.method === "OPTIONS") {
-      response.writeHead(204).end();
-      return;
-    }
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
-      // The playground turns compression off, so a batch is plain JSON.
-      try {
-        batches.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      } catch {
-        /* not a batch */
-      }
-      response.writeHead(200).end();
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  return {
-    origin: `http://127.0.0.1:${port}`,
-    batches,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections();
-        server.close(() => resolve());
-      }),
-  };
-}
-
-function eventsOf(batches: ReceivedBatch[], type?: EventType) {
-  const events = batches.flatMap((batch) => batch.events ?? []);
-  return type ? events.filter((event) => event.type === type) : events;
-}
-
 async function openPlayground(page: Page, collector: Collector): Promise<void> {
   await page.clock.install({ time: new Date() });
-  const params = new URLSearchParams({ gcdsn: collector.origin });
-  await page.goto(`${BASE}/?${params}`);
+  await page.goto(playgroundUrl(collector));
   await expect(page.getByText("groundcover SDK Playground")).toBeVisible();
 }
 
