@@ -6,20 +6,15 @@ import { _globalThis } from "../../common/global";
 
 import { BaseListener } from "@groundcover/rum-core/events/listeners/base-listener";
 import { resolveWebPrivacy } from "@/privacy/web-privacy";
-import {
-  getElementTagName,
-  safeGetAttribute,
-  shouldMaskElement,
-} from "@/privacy/element";
+import { getElementTagName, safeGetAttribute } from "@/privacy/element";
 import {
   getAccessibilityInfo,
   getActionableElement,
   getOwnTextLabel,
-  labelledByHasMaskedContent,
-  subtreeHasMaskedContent,
+  shouldMaskTarget,
 } from "@/common/accessibility";
 import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
-import { cssIdentifier, cssStringValue } from "@/common/css-escape";
+import { elementSelector, STRUCTURAL_ATTRIBUTES } from "@/common/element-selector";
 
 export class DomEventsListener extends BaseListener {
   private eventHandlers: { type: string; handler: EventListener }[] = [];
@@ -84,23 +79,13 @@ export class DomEventsListener extends BaseListener {
     // downward signal covers a masked sibling whose text is aggregated into the
     // effective element's textContent; and aria-labelledby can pull a private
     // label from elsewhere in the document into the accessible name.
-    const shouldMask =
-      this.getShouldMaskText({ target: rawTarget || null }) ||
-      (target
-        ? subtreeHasMaskedContent(target, privacy) ||
-          labelledByHasMaskedContent(target, privacy)
-        : false);
+    const shouldMask = this.getShouldMaskText({ target: rawTarget || null }, target);
     // The selector embeds attribute VALUES (aria-label/title/alt via
     // priorityAttributes). When masking, restrict it to structural attributes so
     // those sensitive values don't leak through the selector while the matching
     // a11y fields are masked to "*".
     const selector = target
-      ? this.generateSelector(
-          target,
-          shouldMask
-            ? { priorityAttributes: ["id", "class", "name", "type"] }
-            : {}
-        )
+      ? elementSelector(target, shouldMask ? { priorityAttributes: STRUCTURAL_ATTRIBUTES } : {})
       : "";
     const keyCode = this.getKeyCode(event as KeyboardEvent, shouldMask);
     // The element's own text label — computed once and reused for both the `text`
@@ -167,11 +152,13 @@ export class DomEventsListener extends BaseListener {
     }
   }
 
-  // Upward mask signal: data-private / mask-selector on `target` or any ancestor
-  // (shouldMaskElement is ancestor-aware via closest). The downward subtree
-  // signal is OR'd in by buildEvent so the decision stays a single call here.
-  private getShouldMaskText = (event: { target: Element | null }): boolean =>
-    shouldMaskElement(event.target, resolveWebPrivacy(this.config));
+  // A mask on or above the pressed node (shouldMaskElement is ancestor-aware via
+  // closest), plus, given the control it resolved to, a mask inside that control
+  // or in a label it reads. One call per event.
+  private getShouldMaskText = (
+    event: { target: Element | null },
+    actionable: Element | null = null
+  ): boolean => shouldMaskTarget(event.target, actionable, resolveWebPrivacy(this.config));
 
   private getKeyCode = (event: KeyboardEvent, shouldMask: boolean): string => {
     if (event instanceof KeyboardEvent && event.code && event.key !== "Dead") {
@@ -196,111 +183,4 @@ export class DomEventsListener extends BaseListener {
 
     return null;
   };
-
-  generateSelector(
-    element: Element | null,
-    options: {
-      root?: Element;
-      maxAttempts?: number;
-      priorityAttributes?: string[];
-    } = {}
-  ): string {
-    if (
-      !element ||
-      !element.nodeType ||
-      element.nodeType !== Node.ELEMENT_NODE
-    ) {
-      return "";
-    }
-
-    const root = options.root || document.body || document.documentElement;
-    const maxAttempts = options.maxAttempts || 10;
-    const priorityAttributes = options.priorityAttributes || [
-      "id",
-      "class",
-      "name",
-      "aria-label",
-      "type",
-      "title",
-      "alt",
-    ];
-
-    if (getElementTagName(element).toLowerCase() === "html") {
-      return "html";
-    }
-
-    let selector = "";
-    let attempts = 0;
-    let currentElement: Element | null = element;
-    const selectorParts: string[] = [];
-
-    while (
-      currentElement &&
-      currentElement !== root &&
-      currentElement !== document.documentElement &&
-      attempts < maxAttempts
-    ) {
-      let elementSelector = getElementTagName(currentElement).toLowerCase();
-
-      try {
-        const id = currentElement.getAttribute("id");
-        if (id && /^[a-zA-Z][\w-]*$/.test(id)) {
-          return `#${id}`;
-        }
-
-        if (currentElement.classList?.length) {
-          const safeClasses = Array.from(currentElement.classList)
-            .filter((c) => c && typeof c === "string")
-            .map((c) => `.${cssIdentifier(c)}`);
-
-          if (safeClasses.length) {
-            elementSelector += safeClasses.join("");
-          }
-        }
-
-        for (const attr of priorityAttributes) {
-          if (attr === "id" || attr === "class") continue;
-
-          try {
-            const value = currentElement.getAttribute(attr);
-            if (value) {
-              elementSelector += `[${attr}="${cssStringValue(value)}"]`;
-            }
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-          } catch (error) {
-            // skip this attribute if there's an error
-          }
-        }
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      } catch (error) {
-        elementSelector = getElementTagName(currentElement).toLowerCase() || "*";
-      }
-
-      selectorParts.unshift(elementSelector || "*");
-      selector = selectorParts.join(" > ");
-
-      try {
-        const matches = root.querySelectorAll(selector);
-        if (matches.length === 1) {
-          return selector;
-        }
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      } catch (error) {
-        selectorParts.shift();
-        selector = selectorParts.join(" > ");
-      }
-
-      try {
-        currentElement = currentElement.parentElement;
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      } catch (error) {
-        break;
-      }
-
-      attempts++;
-    }
-
-    // Return what we hav  or fallback to a safe value
-    return selector || "*";
-  }
 }

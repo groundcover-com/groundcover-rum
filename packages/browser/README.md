@@ -590,11 +590,24 @@ passed.
 ### Slow interactions (INP)
 
 From `2.5.0`, the `INP` performance metric says what made the interaction slow, in
-`performance_metric_attribution`: the element (`interaction_target`, a CSS selector of up to 200
-characters), the kind of input (`interaction_type`: `pointer` or `keyboard`), where the time went
-(`input_delay_ms`, `processing_duration_ms`, `presentation_delay_ms`) and the page's
-`load_state`. The other metrics are unchanged. INP is measured when the browser is next idle after
-the interaction, so a page hidden before then sends no INP for it.
+`performance_metric_attribution`:
+
+- the control the user pressed, resolved from the inner node as for DOM events:
+  `interaction_target` (a CSS selector of up to 200 characters, without ids and classes that hold a
+  digit, since those are usually generated and differ on every load), `interaction_target_role`
+  and `interaction_target_name` (its accessible name, `*` when the control is masked);
+- the page it was on (`interaction_path`) and when it started (`interaction_started_at`, ms since
+  the epoch). INP is sent later, when the page is hidden, so the event's own page and timestamp
+  are often another page's and later;
+- the kind of input (`interaction_type`: `pointer` or `keyboard`), where the time went
+  (`input_delay_ms`, `processing_duration_ms`, `presentation_delay_ms`) and the page's
+  `load_state`;
+- in Chrome and Edge, the script that ran longest in it (`longest_script`: `invoker`,
+  `invoker_type`, `source_url`, `source_function`, `source_char_position`, `duration_ms`, and
+  `subpart`, the phase it ran in). Query strings in the invoker are redacted as the page URL's are.
+
+The other metrics are unchanged. A page hidden before the browser measured the interaction sends
+no INP for it.
 
 ---
 

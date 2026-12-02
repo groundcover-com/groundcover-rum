@@ -9,6 +9,7 @@ import { resolveHangThresholdMs } from "../hangs/hang-threshold";
 import { heaviestScript, observeLongAnimationFrames, pausedMs, type LoafEntry } from "../hangs/long-animation-frames";
 import { POSITION_WAIT_MS, positionFromEntry, ScriptPositions, type ScriptPosition } from "../hangs/script-positions";
 import { hangAttributes, routeOf, type HangReport } from "../hangs/hang-event";
+import { epochMs } from "@/common/clock";
 import { DialogPauses } from "../hangs/dialog-pauses";
 import { PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
 
@@ -170,11 +171,4 @@ export class HangsListener extends BaseListener {
 // The one rule for both detectors.
 function isHang(blocked: number, threshold: number): boolean {
   return blocked >= threshold && blocked <= MAX_HANG_MS;
-}
-
-// A performance-timeline time as ms since the epoch, from the wall clock now.
-// `timeOrigin + time` would fall behind by every second the machine has slept
-// since the page loaded: the performance clock stops in sleep on most systems.
-function epochMs(time: number): number {
-  return Date.now() - (performance.now() - time);
 }

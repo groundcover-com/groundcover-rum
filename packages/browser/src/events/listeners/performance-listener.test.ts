@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
 import type { EventsPool } from "@groundcover/rum-core/events/events-pool";
@@ -7,8 +7,11 @@ import type { BaseEvent } from "@groundcover/rum-core/events/types";
 // The callbacks the listener hands web-vitals, so a test reports a metric as
 // web-vitals would.
 const reporters = vi.hoisted(() => ({} as Record<string, (metric: unknown) => void>));
-const register = vi.hoisted(() => (name: string) => (callback: (metric: unknown) => void) => {
+// And the options it hands them.
+const reportOptions = vi.hoisted(() => ({} as Record<string, Record<string, unknown> | undefined>));
+const register = vi.hoisted(() => (name: string) => (callback: (metric: unknown) => void, options?: Record<string, unknown>) => {
   reporters[name] = callback;
+  reportOptions[name] = options;
 });
 vi.mock("web-vitals/onCLS.js", () => ({ onCLS: register("CLS") }));
 vi.mock("web-vitals/onLCP.js", () => ({ onLCP: register("LCP") }));
@@ -50,6 +53,12 @@ describe("PerformanceListener", () => {
     }).initialize();
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    history.replaceState(null, "", "/");
+  });
+
   const sent = (): BaseEvent => addEvent.mock.calls[0]![0] as BaseEvent;
 
   it("sends INP with what caused it: the target, the input and its phases", () => {
@@ -68,6 +77,73 @@ describe("PerformanceListener", () => {
       "performance_metric_attribution.presentation_delay_ms": 6,
       "performance_metric_attribution.load_state": "complete",
     });
+  });
+
+  it("sends the control and page the hook described when the interaction ran", () => {
+    const generateTarget = reportOptions.INP!.generateTarget as (node: Node | null) => string | undefined;
+    history.replaceState(null, "", "/logs");
+    document.body.innerHTML = `<button id="run" aria-label="Run query">Run</button>`;
+    const interactionTarget = generateTarget(document.querySelector("button"));
+    history.replaceState(null, "", "/traces");
+
+    reporters.INP!({ ...inp, attribution: { ...inp.attribution, interactionTarget } });
+
+    expect(sent().attributes).toMatchObject({
+      "performance_metric_attribution.interaction_target": "#run",
+      "performance_metric_attribution.interaction_target_role": "button",
+      "performance_metric_attribution.interaction_target_name": "Run query",
+      "performance_metric_attribution.interaction_path": "/logs",
+    });
+  });
+
+  it("sends when the interaction started, as ms since the epoch", () => {
+    vi.spyOn(performance, "now").mockReturnValue(61_000);
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_060_000);
+
+    reporters.INP!(inp);
+
+    // Started at 1 000 on the page's clock, 60 s before now.
+    expect(sent().attributes!["performance_metric_attribution.interaction_started_at"]).toBe(1_700_000_000_000);
+  });
+
+  it("sends the script that ran longest in the interaction, its URLs redacted", () => {
+    reporters.INP!({
+      ...inp,
+      attribution: {
+        ...inp.attribution,
+        longestScript: {
+          entry: {
+            invoker: "IMG[src=https://cdn.example.com/a.png?token=abc].onload",
+            invokerType: "event-listener",
+            sourceURL: "https://app.example.com/assets/index.js",
+            sourceFunctionName: "onLoad",
+            sourceCharPosition: 1234,
+          },
+          subpart: "processing-duration",
+          intersectingDuration: 280.6,
+        },
+      },
+    });
+
+    const attributes = sent().attributes!;
+    expect(attributes).toMatchObject({
+      "performance_metric_attribution.longest_script.invoker_type": "event-listener",
+      "performance_metric_attribution.longest_script.source_url": "https://app.example.com/assets/index.js",
+      "performance_metric_attribution.longest_script.source_function": "onLoad",
+      "performance_metric_attribution.longest_script.source_char_position": 1234,
+      "performance_metric_attribution.longest_script.duration_ms": 281,
+      "performance_metric_attribution.longest_script.subpart": "processing-duration",
+    });
+    expect(attributes["performance_metric_attribution.longest_script.invoker"]).not.toContain("abc");
+  });
+
+  it("leaves out what web-vitals didn't measure", () => {
+    reporters.INP!({ ...inp, attribution: { ...inp.attribution, interactionTime: undefined, interactionType: undefined } });
+
+    const keys = Object.keys(sent().attributes!);
+    expect(keys).not.toContain("performance_metric_attribution.interaction_started_at");
+    expect(keys.some((key) => key.includes("longest_script"))).toBe(false);
+    expect(sent().attributes!["performance_metric_attribution.interaction_type"]).toBe("");
   });
 
   it("caps a long INP target selector at 200 characters", () => {

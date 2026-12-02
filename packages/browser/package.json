@@ -72,7 +72,7 @@
     "typescript": "~5.7.2",
     "typescript-eslint": "^8.22.0",
     "vitest": "^4.1.12",
-    "web-vitals": "4.2.4"
+    "web-vitals": "6.2.3"
   },
   "dependencies": {
     "error-stack-parser": "2.1.4",

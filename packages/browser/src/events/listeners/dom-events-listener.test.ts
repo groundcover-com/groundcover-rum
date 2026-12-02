@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { DomEventsListener } from "./dom-events-listener";
+import { elementSelector } from "@/common/element-selector";
 import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 // Browser-typed config surfaces: maskSelectors lives on the BROWSER
 // PrivacyOptions (core's privacy type is lean), so fixtures that feed
@@ -37,25 +38,25 @@ describe("dom-events-listener", () => {
     }
   });
 
-  describe("generateSelector", () => {
+  describe("elementSelector", () => {
     beforeEach(() => {
-      // Create listener for generateSelector tests
+      // Create listener for elementSelector tests
       listener = createListener();
     });
 
     it("should return an empty string for null elements", () => {
-      expect(listener.generateSelector(null)).toBe("");
+      expect(elementSelector(null)).toBe("");
     });
 
     it("should return an empty string for non-element nodes", () => {
       const textNode = document.createTextNode("Test");
       // @ts-expect-error - Intentionally testing with wrong type
-      expect(listener.generateSelector(textNode)).toBe("");
+      expect(elementSelector(textNode)).toBe("");
     });
 
     it('should return "html" for the HTML element', () => {
       const html = document.documentElement;
-      expect(listener.generateSelector(html)).toBe("html");
+      expect(elementSelector(html)).toBe("html");
     });
 
     it("should generate a selector with ID when available", () => {
@@ -63,7 +64,7 @@ describe("dom-events-listener", () => {
       div.id = "test-id";
       container.appendChild(div);
 
-      expect(listener.generateSelector(div)).toBe("#test-id");
+      expect(elementSelector(div)).toBe("#test-id");
     });
 
     it("should ignore invalid IDs", () => {
@@ -72,7 +73,7 @@ describe("dom-events-listener", () => {
       container.appendChild(div);
 
       // Should not use the invalid ID in the selector
-      expect(listener.generateSelector(div)).not.toBe("#123-invalid-id");
+      expect(elementSelector(div)).not.toBe("#123-invalid-id");
     });
 
     it("should use classes when ID is not available", () => {
@@ -80,7 +81,7 @@ describe("dom-events-listener", () => {
       div.className = "test-class another-class";
       container.appendChild(div);
 
-      expect(listener.generateSelector(div)).toBe("div.test-class.another-class");
+      expect(elementSelector(div)).toBe("div.test-class.another-class");
     });
 
     it("should use priority attributes when ID and classes are not available", () => {
@@ -89,7 +90,7 @@ describe("dom-events-listener", () => {
       input.setAttribute("type", "text");
       container.appendChild(input);
 
-      const selector = listener.generateSelector(input);
+      const selector = elementSelector(input);
       expect(selector).toContain("input");
       expect(selector).toContain('[name="username"]');
       expect(selector).toContain('[type="text"]');
@@ -111,7 +112,7 @@ describe("dom-events-listener", () => {
       child.appendChild(grandchild);
       container.appendChild(parent);
 
-      const selector = listener.generateSelector(grandchild);
+      const selector = elementSelector(grandchild);
 
       // The selector may be the tag name alone or a short path rather than the
       // full hierarchy; either way it names the anchor and resolves to it.
@@ -133,7 +134,7 @@ describe("dom-events-listener", () => {
       container.appendChild(parent);
 
       // When using parent as root, the selector should not include parent
-      const selector = listener.generateSelector(child, { root: parent });
+      const selector = elementSelector(child, { root: parent });
 
       expect(selector).toBe("span.child");
       expect(selector).not.toContain("div.parent");
@@ -151,12 +152,12 @@ describe("dom-events-listener", () => {
       }
 
       // With default maxAttempts (10), the selector should be limited
-      const defaultSelector = listener.generateSelector(currentElement);
+      const defaultSelector = elementSelector(currentElement);
       const defaultParts = defaultSelector.split(" > ");
       expect(defaultParts.length).toBeLessThanOrEqual(10);
 
       // With custom maxAttempts (5), the selector should be even more limited
-      const customSelector = listener.generateSelector(currentElement, {
+      const customSelector = elementSelector(currentElement, {
         maxAttempts: 5,
       });
       const customParts = customSelector.split(" > ");
@@ -170,7 +171,7 @@ describe("dom-events-listener", () => {
       container.appendChild(div);
 
       // With custom priorityAttributes, data-testid should be included
-      const selector = listener.generateSelector(div, {
+      const selector = elementSelector(div, {
         priorityAttributes: ["data-testid", "title"],
       });
 
@@ -180,7 +181,7 @@ describe("dom-events-listener", () => {
     // happy-dom 21's selector engine throws on some escapes that are valid CSS and
     // that browsers match: a backslash-escaped quote inside a quoted attribute
     // value, and a hex escape such as `\32 ` (CSS.escape's form of a leading
-    // digit). generateSelector drops a part whose lookup throws, so these tests
+    // digit). elementSelector drops a part whose lookup throws, so these tests
     // stand in for the browser's uniqueness lookup, which in their fixtures
     // matches only the target, and stay about the escaping itself.
     const selectorAsInBrowser = (target: Element) => {
@@ -188,7 +189,7 @@ describe("dom-events-listener", () => {
         .spyOn(document.body, "querySelectorAll")
         .mockReturnValue([target] as unknown as NodeListOf<Element>);
       try {
-        return listener.generateSelector(target);
+        return elementSelector(target);
       } finally {
         lookup.mockRestore();
       }
@@ -251,7 +252,7 @@ describe("dom-events-listener", () => {
         button.setAttribute("aria-label", "Save changes");
         container.append(button);
 
-        const selector = listener.generateSelector(button);
+        const selector = elementSelector(button);
         expect(selector).toBe('button.btn.btn-primary_lg[aria-label="Save changes"]');
         expect(document.querySelector(selector)).toBe(button);
       });
@@ -270,7 +271,7 @@ describe("dom-events-listener", () => {
       const targetElement = elements[1] as HTMLElement;
       targetElement.setAttribute("data-test", "unique");
 
-      const selector = listener.generateSelector(targetElement);
+      const selector = elementSelector(targetElement);
 
       // The selector should at least match the target element
       const matches = document.querySelectorAll(selector);
@@ -297,7 +298,7 @@ describe("dom-events-listener", () => {
       container.appendChild(div);
 
       // Should not throw an error, but fall back to a simple selector
-      const selector = listener.generateSelector(div);
+      const selector = elementSelector(div);
       // A tag-based fallback (e.g. "div > div") is enough here.
       expect(selector).toContain("div");
 
@@ -904,12 +905,12 @@ describe("dom-events-listener", () => {
     });
 
     // With <input name="tagName"> shadowing the property on a form, a direct
-    // currentElement.tagName read in generateSelector's traversal loop would
+    // currentElement.tagName read in elementSelector's traversal loop would
     // return the child input element, and the .toLowerCase() after it would
     // throw TypeError. The exception would bubble up through
     // getSelector/buildEvent into handleEvent's catch, silently dropping the
     // event. buildEvent must not throw in this case.
-    it("generateSelector handles forms whose tagName is shadowed by a named input", () => {
+    it("elementSelector handles forms whose tagName is shadowed by a named input", () => {
       const form = document.createElement("form");
       form.setAttribute("id", "form-with-shadowed-tagname");
       const shadower = document.createElement("input");
