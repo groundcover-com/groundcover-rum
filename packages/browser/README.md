@@ -540,12 +540,11 @@ block started, by the wall clock, so it's right even after the computer slept.
   [deduplication](#deduplication) doesn't merge them. To send fewer, raise `hangThresholdMs` or
   leave them out with [`errors.ignore`](#leaving-out-exceptions).
 
-In Chrome and Edge, while `hangs` is on, the SDK doesn't wrap your callbacks to report errors
-hidden as `"Script error."` (see [below](#errors-hidden-as-script-error)): Long Animation Frames
-credit the function the browser called, which would then be the SDK's wrapper instead of your code.
-The cost: there, an error thrown inside a third-party script loaded without `crossorigin` is lost
-even when your own timer or listener called into it. With an `enabledEvents` list that leaves out
-`hangs`, your callbacks are wrapped as before.
+In Chrome and Edge the SDK doesn't wrap your callbacks to report errors hidden as `"Script error."`
+(see [below](#errors-hidden-as-script-error)): Long Animation Frames credit the function the browser
+called, which would then be the SDK's wrapper instead of your code, in hangs and in any other tool on
+the page that reads them. The cost: there, an error thrown inside a third-party script loaded without
+`crossorigin` is lost even when your own timer or listener called into it.
 
 ### Page crashes (`PageCrash`)
 
@@ -868,8 +867,7 @@ and an error is never sent twice. This is part of the `exceptions` listener.
   when your frames are missing from its stack, as before `2.3.2`: when the script's own frames fill
   the stack the browser keeps (Chrome keeps 10), or on Safari, which leaves out the frame of a
   callback that ends by returning the call, such as `() => widget.open()`. In Chrome and Edge it
-  isn't reported while `hangs` is on, because the SDK doesn't wrap your callbacks there (see
-  [Hangs](#hangs-apphang)).
+  isn't reported, because the SDK doesn't wrap your callbacks there (see [Hangs](#hangs-apphang)).
 - **Load your own scripts with `crossorigin`.** The SDK can't tell your scripts from a third party's,
   so if your bundles come from another origin, such as a CDN or a `static.` subdomain, without
   `crossorigin`, their errors are left out the same way, in every browser. Add
