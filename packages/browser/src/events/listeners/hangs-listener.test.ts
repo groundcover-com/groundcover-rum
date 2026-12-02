@@ -3,10 +3,8 @@ import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
 import type { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import type { BaseEvent } from "@groundcover/rum-core/events/types";
-import { SessionState } from "@groundcover/rum-core/session/session-state";
-import { SafeStorage } from "@groundcover/rum-core/common/storage";
 import { msToNs } from "@groundcover/rum-core/common/global";
-import { HangsListener, MAX_HANG_MS, MAX_HANGS_PER_SESSION, POSITION_WAIT_MS, type HangsListenerOptions } from "./hangs-listener";
+import { HangsListener, MAX_HANG_MS, POSITION_WAIT_MS, type HangsListenerOptions } from "./hangs-listener";
 import type { LoafEntry, LoafScript } from "../hangs/long-animation-frames";
 import { resetHangThresholdWarningForTests } from "../hangs/hang-threshold";
 import { PageVisibilityTracker } from "../../platform/page-visibility";
@@ -41,18 +39,9 @@ const script = (overrides: Partial<LoafScript> = {}): LoafScript => ({
   ...overrides,
 });
 
-// The options as the SDK wires them: the session's allowance in
-// sessionStorage, and the page's hidden periods.
-let session: SessionState;
+// The options as the SDK wires them: the page's hidden periods.
 let visibility: PageVisibilityTracker;
-const newSession = (id: string): SessionState => {
-  const state = new SessionState({ storage: new SafeStorage(sessionStorage) });
-  state.setSessionId(id);
-  return state;
-};
 const hangOptions = (): HangsListenerOptions => ({
-  hangsLeft: () => session.allowanceLeft("hangs", MAX_HANGS_PER_SESSION),
-  takeHang: () => session.useAllowance("hangs", MAX_HANGS_PER_SESSION),
   wasHidden: (start, end) => visibility.wasHiddenBetween(start, end),
 });
 
@@ -108,8 +97,6 @@ describe("HangsListener (Long Animation Frames)", () => {
   beforeEach(() => {
     Object.defineProperty(globalThis, "PerformanceObserver", { value: FakeObserver, writable: true, configurable: true });
     window.location.href = "https://app.example.com/orders/1234";
-    sessionStorage.clear();
-    session = newSession("session-a");
     visibility = new PageVisibilityTracker();
     visibility.start();
     addEvent = vi.fn();
@@ -208,24 +195,11 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(hangs()).toHaveLength(0);
   });
 
-  it("sends at most 10 per session, counted across page loads", async () => {
+  it("sends every hang, however many there are", async () => {
     start();
-    deliver!(Array.from({ length: 6 }, () => frame()));
+    deliver!(Array.from({ length: 12 }, () => frame()));
     await settle();
-    listener.destroy();
-
-    // The next page of the same session, in the same tab.
-    session = new SessionState({ storage: new SafeStorage(sessionStorage) });
-    start();
-    deliver!(Array.from({ length: 6 }, () => frame()));
-    await settle();
-    expect(hangs()).toHaveLength(MAX_HANGS_PER_SESSION);
-
-    // A new session starts its own count.
-    session.setSessionId("session-b");
-    deliver!([frame()]);
-    await settle();
-    expect(hangs()).toHaveLength(MAX_HANGS_PER_SESSION + 1);
+    expect(hangs()).toHaveLength(12);
   });
 
   it("uses the line and column the browser gave, without reading the script", async () => {
@@ -372,8 +346,6 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     vi.spyOn(performance, "now").mockImplementation(() => perf);
     vi.spyOn(Date, "now").mockImplementation(() => wall);
     window.location.href = "https://app.example.com/orders/1234";
-    sessionStorage.clear();
-    session = newSession("session-a");
     visibility = new PageVisibilityTracker();
     visibility.start();
     addEvent = vi.fn();
@@ -470,23 +442,11 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     expect(hangs()).toHaveLength(0);
   });
 
-  it("rests the probe once the session has sent all its hangs, until a new session", () => {
+  it("keeps probing however many hangs it has sent", () => {
     start();
-    for (let i = 0; i < MAX_HANGS_PER_SESSION; i++) tick(4_000);
-    expect(hangs()).toHaveLength(MAX_HANGS_PER_SESSION);
-    expect(vi.getTimerCount()).toBe(0);
-
-    listener.wake();
-    expect(vi.getTimerCount()).toBe(0);
-    session.setSessionId("session-b");
-    listener.wake();
+    for (let i = 0; i < 12; i++) tick(4_000);
+    expect(hangs()).toHaveLength(12);
     expect(vi.getTimerCount()).toBe(1);
-  });
-
-  it("doesn't start the probe in a session that has sent all its hangs", () => {
-    for (let i = 0; i < MAX_HANGS_PER_SESSION; i++) session.useAllowance("hangs", MAX_HANGS_PER_SESSION);
-    start();
-    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("rests while nobody is there, and starts again when the user is back", () => {
@@ -519,7 +479,7 @@ describe("HangsListener where there are Long Animation Frames", () => {
       config.initialize({ appId: "app", options: { enabledEvents: ["hangs"] } } as never);
       const listener = new HangsListener(
         { config, eventsPool: { addEvent: vi.fn() } as unknown as EventsPool, enricher: new EventEnricher() },
-        { hangsLeft: () => MAX_HANGS_PER_SESSION, takeHang: () => true, wasHidden: () => false }
+        { wasHidden: () => false }
       );
       listener.initialize();
       expect(vi.getTimerCount()).toBe(0);

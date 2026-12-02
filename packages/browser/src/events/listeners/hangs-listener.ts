@@ -19,8 +19,6 @@ import { hangAttributes, routeOf, type HangReport } from "../hangs/hang-event";
 import { DialogPauses } from "../hangs/dialog-pauses";
 import { PROBE_INTERVAL_MS, PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
 
-/** No more than this many hangs per session: a page that hangs on every click says so in ten. */
-export const MAX_HANGS_PER_SESSION = 10;
 /** How long a hang waits for its position before it's sent without one. */
 export const POSITION_WAIT_MS = 3_000;
 /**
@@ -31,10 +29,6 @@ export const POSITION_WAIT_MS = 3_000;
 export const MAX_HANG_MS = 120_000;
 
 export interface HangsListenerOptions {
-  /** How many hangs this session can still send. */
-  hangsLeft: () => number;
-  /** Uses one of them; false when none is left. */
-  takeHang: () => boolean;
   /** Whether the page wasn't visible at any time from `start` to `end` (performance.now() ms). */
   wasHidden: (start: number, end: number) => boolean;
 }
@@ -46,8 +40,7 @@ export interface HangsListenerOptions {
 // probe measures how late it runs instead: the same event, with no script.
 //
 // The probe rests while nobody is there (`rest()`, after the session's idle
-// timeout) and once the session has sent all its hangs, and starts again on
-// `wake()`: the user is back, maybe in a new session.
+// timeout), and starts again on `wake()`: the user is back.
 export class HangsListener extends BaseListener {
   private readonly options: HangsListenerOptions;
   private readonly positions = new ScriptPositions();
@@ -94,11 +87,10 @@ export class HangsListener extends BaseListener {
     this.probe?.stop();
   }
 
-  /** The user is here: the probe starts again, if the session can still send a hang. */
+  /** The user is here: the probe starts again. */
   wake(): void {
     if (!this.active || !this.probe || !this.resting) return;
     try {
-      if (this.options.hangsLeft() <= 0) return;
       this.resting = false;
       this.probe.start();
     } catch (error) {
@@ -183,12 +175,6 @@ export class HangsListener extends BaseListener {
       this.logger.log("[hangs-listener] left out by options.errors.ignore");
       return;
     }
-    if (!this.options.takeHang()) {
-      this.logger.log("[hangs-listener] session cap reached");
-      return;
-    }
-    // That was the session's last: the probe has nothing more to send.
-    if (this.options.hangsLeft() <= 0) this.rest();
     // The page's route now, not when the position arrives: the hang happened here.
     const route = routeOf(globalThis.location);
     const script = report.heaviest;

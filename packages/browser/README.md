@@ -527,8 +527,7 @@ block started, by the wall clock, so it's right even after the computer slept.
 - **Safari and Firefox** have no Long Animation Frames, so a timer that should run every second
   measures how late it runs. The event is the same, with no stack frame and
   `error_metadata.precision_ms: 1000`; `hangThresholdMs` values under 1000 act as 1000 there. The
-  timer runs only while the page is visible and the user is active, and stops once the session's
-  hangs are used up.
+  timer runs only while the page is visible and the user is active.
 - **Not hangs:** time spent in `alert()`, `confirm()`, `prompt()` and `print()`, or with the
   browser's "Leave site?" prompt open; anything while the page is hidden or frozen, or while the
   computer sleeps; and any block longer than 2 minutes, which is the browser or the computer
@@ -537,8 +536,9 @@ block started, by the wall clock, so it's right even after the computer slept.
   `event-listener`), its function and the route, with every path segment that holds a digit
   replaced (`/orders/#` for `/orders/1234`). A hang with no script is grouped by the route and its
   duration in whole seconds (`<1s`, `3s`, … `30s+`).
-- **At most 10 per session** in a tab, so a page that hangs on every click doesn't flood the
-  session.
+- **Every hang is sent**, with its own duration: there's no limit per session, and
+  [deduplication](#deduplication) doesn't merge them. To send fewer, raise `hangThresholdMs` or
+  leave them out with [`errors.ignore`](#leaving-out-exceptions).
 
 In Chrome and Edge, while `hangs` or `performance` is on, the SDK doesn't wrap your callbacks to
 report errors hidden as `"Script error."` (see [below](#errors-hidden-as-script-error)): Long
@@ -590,8 +590,7 @@ session's attributes (with the user's `id` only, no other user fields), the curr
 URL and title, as events send them) and timestamps, and no events. It's
 deleted when the page leaves or is reported, or after 7 days unsent, and clearing the user with
 `updateConfig({ user: null })` deletes every record of the app. The tab's latest page id is kept
-under `gc_rum_tab_page:<appId>` in `sessionStorage`, and how many hangs the session has sent under
-`gcAllowances`, next to the session's other keys.
+under `gc_rum_tab_page:<appId>` in `sessionStorage`.
 
 ### Slow interactions (INP)
 
@@ -771,7 +770,7 @@ If you need to explicitly rebind the shared SDK to another session, use `setSess
 - **Lazy session rotation** — no background timers; rotation work happens only on real activity.
 - **Hangs and crashes** — in Chrome and Edge, hangs come from a `PerformanceObserver`; in Safari
   and Firefox, from a 1-second timer that runs only while the page is visible and the user is
-  active, until the session's hangs are used up. Each page writes its crash record to
+  active. Each page writes its crash record to
   `localStorage` at most every 5 seconds, never inside the interaction that changed it, and at once
   when it's hidden or shown. A new page looks for dead pages' records once the browser is idle
   after `init()`, not during it.

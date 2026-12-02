@@ -93,8 +93,6 @@ const fakeSession = {
   setLastActivityMs: mockSetLastActivityMs,
   hasUserActivity: () => mockLastActivityState.value > 0,
   persistLastActivity: vi.fn(),
-  allowanceLeft: () => 10,
-  useAllowance: () => true,
   // Mirror the real elapsed/cap/gap rules off the controllable getter mocks.
   getSessionElapsedMs: (nowMs: number = Date.now()) => {
     const startNs = mockGetSessionStartTime();

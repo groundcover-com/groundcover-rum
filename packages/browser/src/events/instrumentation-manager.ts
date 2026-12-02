@@ -15,7 +15,7 @@ import { NavigationListener } from "./listeners/navigation-listener";
 import { PageLoadListener } from "./listeners/page-load-listener";
 import { PerformanceListener } from "./listeners/performance-listener";
 import { SessionReplayListener } from "./listeners/session-replay-listener";
-import { HangsListener, MAX_HANGS_PER_SESSION } from "./listeners/hangs-listener";
+import { HangsListener } from "./listeners/hangs-listener";
 
 import { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import { UserPresenceMonitor } from "./user-presence-monitor";
@@ -243,8 +243,6 @@ export class InstrumentationManager {
 
     if (enabled("hangs")) {
       this.hangsListener = new HangsListener(this.listenerDeps(), {
-        hangsLeft: () => this.session.allowanceLeft("hangs", MAX_HANGS_PER_SESSION),
-        takeHang: () => this.session.useAllowance("hangs", MAX_HANGS_PER_SESSION),
         wasHidden: (start, end) => this.pageVisibility.wasHiddenBetween(start, end),
       });
       this.hangsListener.initialize();

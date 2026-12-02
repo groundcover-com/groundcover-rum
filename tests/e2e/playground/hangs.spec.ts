@@ -255,28 +255,6 @@ test.describe("RUM SDK | Main-thread hangs", () => {
     await waitForHangs(collector);
   });
 
-  test("at most 10 hangs are sent per session, counted across page loads", async ({ page }) => {
-    await open(page);
-    // Eight already sent this session, so the test needs three blocks, not eleven.
-    await page.evaluate(() => {
-      const sessionId = (window.groundcover as unknown as { getSessionId(): string }).getSessionId();
-      sessionStorage.setItem("gcAllowances", JSON.stringify({ sessionId, used: { hangs: 8 } }));
-    });
-
-    await page.locator("#hang-3s").click();
-    await waitForHangs(collector, 1);
-
-    await page.reload();
-    await expect(page.getByText("groundcover SDK Playground")).toBeVisible();
-    await page.locator("#hang-3s").click();
-    await waitForHangs(collector, 2);
-
-    await page.locator("#hang-3s").click();
-    await page.waitForTimeout(SETTLE_MS);
-    await sendSentinel(page, collector, "after-the-cap");
-    expect(hangs(collector), "the eleventh isn't sent").toHaveLength(2);
-  });
-
   test("a freeze while the page loads is caught", async ({ page }) => {
     // The playground blocks for 3 s right after init, before React renders.
     await open(page, {}, { gcblock: "3000" });
