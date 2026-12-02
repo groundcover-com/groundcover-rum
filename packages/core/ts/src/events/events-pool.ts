@@ -119,6 +119,9 @@ export class EventsPool<TType extends string = string> {
   private noClusterWarned = false;
   private unusableEnrichWarned = false;
   private onBeforeEnqueue: ((event: BaseEvent<TType>) => void) | null = null;
+  // Read-only watchers of accepted events (a platform's page recorder), apart
+  // from the one before-enqueue hook the session policy owns.
+  private enqueueObservers: Array<(event: BaseEvent<TType>) => void> = [];
   // Policy-free send gate (mirrors onBeforeEnqueue). While it returns false,
   // flush/flushSync/batch/lifecycle sends hold instead of shipping; null = no
   // gate, so every send goes out. SessionLifecycle owns the presence policy.
@@ -170,6 +173,16 @@ export class EventsPool<TType extends string = string> {
   // lives in InstrumentationManager.
   setBeforeEnqueueHook(hook: ((event: BaseEvent<TType>) => void) | null): void {
     this.onBeforeEnqueue = hook;
+  }
+
+  // Calls `observer` with each accepted event, after the before-enqueue hook.
+  // It may read the event, never change it; a throw is contained. Returns a
+  // function that removes it.
+  observeEnqueued(observer: (event: BaseEvent<TType>) => void): () => void {
+    this.enqueueObservers.push(observer);
+    return () => {
+      this.enqueueObservers = this.enqueueObservers.filter((item) => item !== observer);
+    };
   }
 
   // Install/clear the send gate. Policy-free — EventsPool only asks "am I
@@ -291,6 +304,13 @@ export class EventsPool<TType extends string = string> {
       if (this.onBeforeEnqueue) {
         try {
           this.onBeforeEnqueue(outgoing);
+        } catch (error) {
+          handleError(error);
+        }
+      }
+      for (const observer of this.enqueueObservers) {
+        try {
+          observer(outgoing);
         } catch (error) {
           handleError(error);
         }

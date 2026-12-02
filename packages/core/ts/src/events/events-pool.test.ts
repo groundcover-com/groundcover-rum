@@ -233,6 +233,21 @@ describe("EventsPool", () => {
       expect(mockSend).toHaveBeenCalledTimes(1);
     });
 
+    it("shows each accepted event to its observers, and stops once one is removed", () => {
+      const seen: string[] = [];
+      const remove = eventsPool.observeEnqueued((event) => seen.push(event.type));
+      eventsPool.observeEnqueued(() => {
+        throw new Error("an observer broke");
+      });
+
+      eventsPool.addEvent(createMockEvent());
+      expect(seen).toEqual(["custom"]);
+
+      remove();
+      eventsPool.addEvent(createMockEvent());
+      expect(seen).toEqual(["custom"]);
+    });
+
     it("should not crash when adding events rapidly", () => {
       const mockEvent = createMockEvent();
 

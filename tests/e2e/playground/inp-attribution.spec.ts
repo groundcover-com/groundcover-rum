@@ -32,7 +32,7 @@ const interactionSettled = (page: Page): Promise<unknown> =>
     await new Promise<void>((resolve) => {
       const timeout = setTimeout(resolve, 5_000);
       new PerformanceObserver((list, observer) => {
-        if (list.getEntries().some((entry) => (entry as PerformanceEventTiming).interactionId)) {
+        if (list.getEntries().some((entry) => (entry as PerformanceEventTiming & { interactionId?: number }).interactionId)) {
           observer.disconnect();
           clearTimeout(timeout);
           resolve();
