@@ -18,9 +18,8 @@ type Hooks<TEvent> = {
  * The host's `beforeSend` and `enrichEvent`, for an event the pool doesn't
  * see. Returns the event to send, or null when the host dropped it.
  *
- * A `beforeSend` that returns false drops it, and so does one that throws: the
- * pool makes the same call, and nobody can know whether the host wanted it.
- * One that returns nothing keeps it.
+ * A `beforeSend` that returns anything falsy drops it, as the pool does, and so
+ * does one that throws: nobody can know whether the host wanted it.
  *
  * `enrichEvent` gets a JSON copy, and a throwing hook or an unusable result
  * (see isUsableEvent) leaves the event as built, where the pool would drop it:
@@ -33,7 +32,7 @@ export function applyHooksOutsidePool<TEvent extends BaseEvent>(
   onError: (error: unknown) => void
 ): TEvent | null {
   try {
-    if (!(options?.beforeSend?.(event) ?? true)) return null;
+    if (options?.beforeSend && !options.beforeSend(event)) return null;
   } catch (error) {
     onError(error);
     return null;

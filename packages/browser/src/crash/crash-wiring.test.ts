@@ -30,7 +30,11 @@ describe("crash detection, wired into the SDK", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   let manager: SessionManager | null = null;
   const store = () => new PageSnapshotStore(APP);
-  const ownSnapshots = () => store().list().filter((snapshot) => snapshot.pageId !== "dead");
+  const ownSnapshots = () =>
+    store()
+      .pageIds()
+      .filter((pageId) => pageId !== "dead")
+      .map((pageId) => store().read(pageId));
 
   const sentEvents = () =>
     fetchMock.mock.calls.map(([, init]) => JSON.parse(new TextDecoder().decode(Buffer.from((init as { body: Uint8Array }).body))));
@@ -48,6 +52,7 @@ describe("crash detection, wired into the SDK", () => {
   afterEach(() => {
     manager?.destroy();
     manager = null;
+    vi.useRealTimers();
     uninstall();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -69,6 +74,17 @@ describe("crash detection, wired into the SDK", () => {
     await settleLocks();
     expect(ownSnapshots()).toHaveLength(0);
     expect(locks.isHeld(pageLockName(APP, own!.pageId))).toBe(false);
+  });
+
+  it("records the page's new route after a pushState", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    manager = new SessionManager(config({ sessionSampleRate: 1, enabledEvents: ["crashes", "navigation"] }));
+    await settleLocks();
+    history.pushState({}, "", "/after-click");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settleLocks();
+    expect(ownSnapshots()[0]!.view!.path).toBe("/after-click");
+    history.replaceState({}, "", "/");
   });
 
   it("reports a page that died on the next load, under the dead page's session, even when this one isn't sampled", async () => {
@@ -97,11 +113,11 @@ describe("crash detection, wired into the SDK", () => {
       throw new Error("startup broke");
     });
     expect(() => new SessionManager(config({ sessionSampleRate: 1 }))).toThrow("startup broke");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainAsyncSends();
     await settleLocks(20);
     await drainAsyncSends();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(store().list().map((snapshot) => snapshot.pageId)).toEqual(["dead"]);
+    expect(store().pageIds()).toEqual(["dead"]);
   });
 
   it("records and reports nothing when enabledEvents leaves crashes out", async () => {
@@ -111,6 +127,6 @@ describe("crash detection, wired into the SDK", () => {
     await drainAsyncSends();
     const crashes = sentEvents().flatMap((batch) => batch.events).filter((event) => event.attributes?.error_type === "PageCrash");
     expect(crashes).toHaveLength(0);
-    expect(store().list().map((snapshot) => snapshot.pageId)).toEqual(["dead"]);
+    expect(store().pageIds()).toEqual(["dead"]);
   });
 });

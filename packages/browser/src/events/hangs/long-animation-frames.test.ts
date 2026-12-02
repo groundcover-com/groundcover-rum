@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  blockedMs,
   heaviestScript,
   observeLongAnimationFrames,
   pausedMs,
@@ -42,30 +41,13 @@ describe("Long Animation Frames", () => {
     expect(observeLongAnimationFrames(() => {})).toBeNull();
   });
 
-  it("leaves time paused in dialogs out of the blocked time", () => {
+  it("adds up the time the frame's scripts were paused, ignoring nonsense values", () => {
     const entry = {
       startTime: 0,
       duration: 5_000,
-      scripts: [{ duration: 4_000, pauseDuration: 3_000 }, { duration: 500, pauseDuration: 0 }],
+      scripts: [{ duration: 4_000, pauseDuration: 3_000 }, { pauseDuration: 500 }, { pauseDuration: Number.NaN }, { pauseDuration: -5 }, {}],
     };
-    expect(pausedMs(entry)).toBe(3_000);
-    expect(blockedMs(entry)).toBe(2_000);
-  });
-
-  it("counts a dialog the SDK saw open when the browser counted less", () => {
-    const entry = { startTime: 0, duration: 3_500, scripts: [{ duration: 3_400, pauseDuration: 0 }] };
-    expect(blockedMs(entry, 3_000)).toBe(500);
-    expect(blockedMs({ ...entry, scripts: [{ pauseDuration: 3_200 }] }, 3_000)).toBe(300);
-  });
-
-  it("ignores missing or nonsense pause values", () => {
-    const entry = {
-      startTime: 0,
-      duration: 3_000,
-      scripts: [{ pauseDuration: Number.NaN }, { pauseDuration: -5 }, {}],
-    };
-    expect(blockedMs(entry)).toBe(3_000);
-    expect(blockedMs({ startTime: 0, duration: Number.NaN })).toBe(0);
+    expect(pausedMs(entry)).toBe(3_500);
   });
 
   it("credits the script that ran longest, the first of equals", () => {

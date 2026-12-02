@@ -48,7 +48,6 @@ export class CrashReporter {
   private readonly deps: CrashReporterDeps;
   private stopped = false;
   private cancelActivation: (() => void) | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(deps: CrashReporterDeps) {
     this.deps = deps;
@@ -57,9 +56,8 @@ export class CrashReporter {
   start(): void {
     // A prerendered page reports once it's shown, like everything it sends.
     this.cancelActivation = whenActivated(() => {
-      this.timer = setTimeout(() => {
-        this.timer = null;
-        this.run().catch(handleError);
+      setTimeout(() => {
+        if (!this.stopped) this.run().catch(handleError);
       }, 0);
     });
   }
@@ -68,33 +66,30 @@ export class CrashReporter {
     this.stopped = true;
     this.cancelActivation?.();
     this.cancelActivation = null;
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
   }
 
+  // Every page at once: a send that never settles holds up only its own page.
   async run(): Promise<void> {
     const locks = webLocks();
     if (!locks) return;
-    for (const snapshot of this.deps.store.list()) {
-      if (this.stopped) return;
-      try {
-        await locks.request(
-          pageLockName(this.deps.appId, snapshot.pageId),
-          { ifAvailable: true },
-          (lock) => (lock ? this.settle(snapshot.pageId) : undefined)
-        );
-      } catch (error) {
-        handleError(error);
-      }
-    }
+    await Promise.all(
+      this.deps.store.pageIds().map((pageId) =>
+        locks
+          .request(pageLockName(this.deps.appId, pageId), { ifAvailable: true }, (lock) =>
+            lock ? this.settle(pageId) : undefined
+          )
+          .catch(handleError)
+      )
+    );
   }
 
-  // Holding the dead page's lock: read its snapshot again, since it may have
-  // left normally in the meantime, and report it or let it go.
+  // Holding the dead page's lock: read its snapshot (it may have left normally
+  // in the meantime), and report it or let it go. One that can't be read, was
+  // hidden, or is too old is deleted unsent.
   private async settle(pageId: string): Promise<void> {
+    if (this.stopped) return;
     const snapshot = this.deps.store.read(pageId);
-    if (!snapshot || this.stopped) return;
-    if (!snapshot.visible || Date.now() - snapshot.lastSeenAt > MAX_SNAPSHOT_AGE_MS) {
+    if (!snapshot?.visible || Date.now() - snapshot.lastSeenAt > MAX_SNAPSHOT_AGE_MS) {
       this.deps.store.remove(pageId);
       return;
     }

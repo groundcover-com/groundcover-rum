@@ -25,5 +25,4 @@ describe("resolveHangThresholdMs", () => {
       expect(warn.mock.calls[0]![0]).toContain("hangThresholdMs");
     }
   );
-
 });

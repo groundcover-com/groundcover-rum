@@ -8,10 +8,12 @@ import type { LoafScript } from "./long-animation-frames";
  * Newer Chrome versions give the line and column. Others give only an offset
  * into the script's text, so the SDK reads the text (from the HTTP cache,
  * usually) and counts lines itself. It reads only scripts from the page's own
- * origin, and never the page itself (an inline script's offset counts from
- * its element, not the page). An HTML answer is never read. A Content-Security-Policy whose `connect-src` leaves out the page's
- * origin blocks the read, and reports it if it reports violations; after the
- * first read that fails that way, the SDK reads no more on this page.
+ * origin, and never the page itself, at the URL it loaded at or its current
+ * one (an inline script's offset counts from its element, not the page). An
+ * HTML answer is never read. A Content-Security-Policy whose `connect-src`
+ * leaves out the page's origin blocks the read, and reports it if it reports
+ * violations; after a read the browser refuses, or one that takes longer than
+ * a hang waits for it, the SDK reads no more on this page.
  */
 export type ScriptPosition = {
   lineno: number;
@@ -21,6 +23,13 @@ export type ScriptPosition = {
 };
 
 type Position = { lineno: number; colno: number };
+
+/** How long a hang waits for its position before it's sent without one; a read is given up then too. */
+export const POSITION_WAIT_MS = 3_000;
+
+// The page's fetch, taken when the SDK loads, before its network listener wraps
+// it, so a read is neither reported nor traced.
+const pageFetch: typeof fetch | null = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
 
 /** The position the browser gave, if it gave one. */
 export function positionFromEntry(script: LoafScript): ScriptPosition | null {
@@ -35,8 +44,9 @@ export function positionFromEntry(script: LoafScript): ScriptPosition | null {
 const isOffset = (offset: unknown): offset is number => typeof offset === "number" && Number.isInteger(offset) && offset >= 0;
 
 /**
- * The 1-based line and column of `offset` in `text`, as V8 counts them; null
- * past the end. A `\r` before a `\n` belongs to the line it ends.
+ * The 1-based line and column of `offset` in `text`, counting lines at `\n`
+ * only, as source maps do; null past the end. A `\r` before a `\n` belongs to
+ * the line it ends.
  */
 export function positionAt(text: string, offset: number): Position | null {
   if (!isOffset(offset) || offset >= text.length) return null;
@@ -47,16 +57,23 @@ export function positionAt(text: string, offset: number): Position | null {
 export class ScriptPositions {
   // Each script position at most once per page.
   private readonly positions = new Map<string, Promise<Position | null>>();
-  // The page's fetch, taken before the SDK's network listener wraps it (see
-  // InstrumentationManager.instrument), so the read is neither reported nor traced.
-  private readonly fetch: typeof fetch | null =
-    typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
-  // A read failed on the network or the page's CSP: no more on this page.
+  // A read was refused (the network, the page's CSP) or stalled: no more on this page.
   private blocked = false;
 
-  /** Whether `lookup` can find this script's position: an offset, and a script the SDK may read. */
+  constructor(private readonly fetch: typeof globalThis.fetch | null = pageFetch) {}
+
+  /**
+   * Whether `lookup` can find this script's position: an offset past the start
+   * (at 0 the text can only say 1:1), and a script the SDK may read.
+   */
   canRead(script: LoafScript): boolean {
-    return !this.blocked && this.fetch !== null && isOffset(script.sourceCharPosition) && readableUrl(script) !== null;
+    return (
+      !this.blocked &&
+      this.fetch !== null &&
+      isOffset(script.sourceCharPosition) &&
+      script.sourceCharPosition > 0 &&
+      readableUrl(script) !== null
+    );
   }
 
   /** The position, from the script's text; null when it can't be read. Never rejects. */
@@ -81,7 +98,11 @@ export class ScriptPositions {
   private async read(url: string, offset: number): Promise<Position | null> {
     let response: Response;
     try {
-      response = await this.fetch!(url, { cache: "force-cache", credentials: "same-origin" });
+      response = await this.fetch!(url, {
+        cache: "force-cache",
+        credentials: "same-origin",
+        signal: globalThis.AbortSignal?.timeout?.(POSITION_WAIT_MS),
+      });
     } catch {
       this.blocked = true;
       return null;
@@ -98,7 +119,8 @@ export class ScriptPositions {
 }
 
 // The script's URL, if it's from the page's own origin and isn't the page
-// itself, whose inline scripts count offsets from their own start.
+// itself, whose inline scripts count offsets from their own start: at the URL
+// it loaded at, or at its current one after a pushState.
 function readableUrl(script: LoafScript): string | null {
   try {
     const location = globalThis.location;
@@ -106,8 +128,8 @@ function readableUrl(script: LoafScript): string | null {
     const url = new URL(script.sourceURL, location.href);
     if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return null;
     url.hash = "";
-    const page = globalThis.performance?.getEntriesByType?.("navigation")[0]?.name.split("#")[0];
-    return url.href === page ? null : url.href;
+    const pages = [globalThis.performance?.getEntriesByType?.("navigation")[0]?.name, location.href];
+    return pages.some((page) => page?.split("#")[0] === url.href) ? null : url.href;
   } catch {
     return null;
   }

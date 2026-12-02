@@ -187,7 +187,7 @@ describe("SessionManager", () => {
     mockRandom = vi.spyOn(Math, 'random');
 
     // Reset session storage with mock functions that can be spied on.
-    // SessionManager wraps this in SafeStorage via getSessionStoragePlatform().
+    // SessionManager wraps this in SafeStorage via webStorage("sessionStorage").
     const sessionStorageMock = {
       getItem: vi.fn(),
       setItem: vi.fn(),

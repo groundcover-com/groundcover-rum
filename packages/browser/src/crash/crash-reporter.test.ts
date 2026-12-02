@@ -4,6 +4,7 @@ import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { RandomIdGenerator } from "@groundcover/rum-core/common/id-generator";
 import type { BatchRequest } from "@groundcover/rum-core/transporter/transporter";
 import { FakeLockManager, installFakeLocks, settleLocks } from "../test-utils/fake-locks";
+import { drainAsyncSends } from "../test-utils/pipeline";
 import { CrashReporter, PAGE_CRASH } from "./crash-reporter";
 import { MAX_SNAPSHOT_AGE_MS, PageSnapshotStore, type PageSnapshot } from "./page-snapshot-store";
 import { pageLockName } from "./page-liveness";
@@ -39,11 +40,11 @@ describe("CrashReporter", () => {
     return { ok: status >= 200 && status < 300, status } as Response;
   });
 
-  const reporter = (options: Record<string, unknown> = {}) => {
+  const reporter = (options: Record<string, unknown> = {}, apiKey = "key") => {
     const config = new ConfigManager();
     config.initialize({
       appId: APP,
-      apiKey: "key",
+      apiKey,
       dsn: "https://collector.example.com",
       cluster: "c",
       options: { enabledEvents: ["crashes"], ...options },
@@ -100,7 +101,6 @@ describe("CrashReporter", () => {
         "error_metadata.crash_report_id": "p1",
       },
     });
-    expect(Object.keys(event!.attributes).some((key) => key.includes("last_action"))).toBe(false);
     expect(store.read("p1")).toBeNull();
     expect(locks.isHeld(pageLockName(APP, "p1"))).toBe(false);
   });
@@ -122,6 +122,13 @@ describe("CrashReporter", () => {
     await run();
     expect(sent).toHaveLength(0);
     expect(store.read("p1")).toBeNull();
+  });
+
+  it("deletes, without sending, a dead page's snapshot it can't read", async () => {
+    localStorage.setItem(`gc_rum_page:${APP}:broken`, "{not json");
+    await run();
+    expect(sent).toHaveLength(0);
+    expect(store.pageIds()).toEqual([]);
   });
 
   it("deletes, without sending, a snapshot older than 7 days", async () => {
@@ -154,6 +161,15 @@ describe("CrashReporter", () => {
     expect(store.read("p1")).not.toBeNull();
   });
 
+  it("reports the other dead pages while one page's send never settles", async () => {
+    store.write(dead("p1"));
+    store.write(dead("p2"));
+    sendBatch.mockImplementationOnce(() => new Promise<Response>(() => {}));
+    void reporter().run();
+    await vi.waitFor(() => expect(sendBatch).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.pageIds()).toHaveLength(1));
+  });
+
   it("sends a crash once when two pages load at the same moment", async () => {
     store.write(dead("p1"));
     await Promise.all([reporter().run(), reporter().run()]);
@@ -163,42 +179,14 @@ describe("CrashReporter", () => {
 
   it("lets beforeSend drop it, and doesn't try again", async () => {
     store.write(dead("p1"));
-    store.write(dead("p2"));
-    let calls = 0;
-    await run(
-      reporter({
-        beforeSend: (event: { attributes: Record<string, unknown> }) => {
-          calls += 1;
-          if (event.attributes["error_metadata.crash_report_id"] === "p2") throw new Error("broken hook");
-          return false;
-        },
-      })
-    );
-    expect(calls).toBe(2);
+    await run(reporter({ beforeSend: () => false }));
     expect(sent).toHaveLength(0);
-    expect(store.list()).toEqual([]);
+    expect(store.pageIds()).toEqual([]);
   });
 
-  it("sends it when beforeSend returns nothing, as React Native does", async () => {
+  it("keeps the snapshot when there's no API key to send with", async () => {
     store.write(dead("p1"));
-    await run(reporter({ beforeSend: () => undefined }));
-    expect(sent).toHaveLength(1);
-  });
-
-  it("keeps the snapshot, without waiting, when there's no API key to send with", async () => {
-    store.write(dead("p1"));
-    const config = new ConfigManager();
-    config.initialize({ appId: APP, apiKey: "", dsn: "https://collector.example.com", cluster: "c" } as never);
-    const keyless = new CrashReporter({
-      appId: APP,
-      config,
-      idGenerator: new RandomIdGenerator(),
-      store,
-      sendBatch,
-    });
-    const started = performance.now();
-    await run(keyless);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    await run(reporter({}, ""));
     expect(sent).toHaveLength(0);
     expect(store.read("p1")).not.toBeNull();
   });
@@ -210,23 +198,17 @@ describe("CrashReporter", () => {
     expect(store.read("p1")).toBeNull();
   });
 
-  it("applies enrichEvent, and sends the event as built when the hook breaks", async () => {
+  it("applies enrichEvent", async () => {
     store.write(dead("p1"));
-    store.write(dead("p2"));
     await run(
       reporter({
-        enrichEvent: (event: { attributes: Record<string, unknown> }) => {
-          if (event.attributes["error_metadata.crash_report_id"] === "p2") return {};
-          return { ...event, attributes: { ...event.attributes, team: "payments" } };
-        },
+        enrichEvent: (event: { attributes: Record<string, unknown> }) => ({
+          ...event,
+          attributes: { ...event.attributes, team: "payments" },
+        }),
       })
     );
-    const byId = Object.fromEntries(
-      sent.map(({ body }) => [body.events[0]!.attributes["error_metadata.crash_report_id"], body.events[0]!.attributes])
-    );
-    expect(byId.p1).toMatchObject({ team: "payments", error_type: PAGE_CRASH });
-    expect(byId.p2).toMatchObject({ error_type: PAGE_CRASH });
-    expect(byId.p2).not.toHaveProperty("team");
+    expect(sent[0]!.body.events[0]!.attributes).toMatchObject({ team: "payments", error_type: PAGE_CRASH });
   });
 
   it("sends nothing after stop()", async () => {
@@ -252,7 +234,7 @@ describe("CrashReporter", () => {
     const crashReporter = reporter();
     crashReporter.start();
     crashReporter.stop();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainAsyncSends();
     await settleLocks(20);
     expect(sent).toHaveLength(0);
     expect(store.read("p1")).not.toBeNull();
@@ -262,7 +244,7 @@ describe("CrashReporter", () => {
     store.write(dead("p1"));
     Object.defineProperty(document, "prerendering", { value: true, configurable: true });
     reporter().start();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainAsyncSends();
     await settleLocks();
     expect(sent).toHaveLength(0);
 

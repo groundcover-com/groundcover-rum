@@ -1,4 +1,4 @@
-import { Logger, type UserIdentifiers } from "@groundcover/rum-core";
+import { isEventEnabled, Logger, type UserIdentifiers } from "@groundcover/rum-core";
 import { reportSafely } from "./internal/report-safely";
 
 import { RNSessionManager } from "./session-manager/session-manager";
@@ -145,8 +145,7 @@ async function runInit(params: InitParams, appId: string): Promise<void> {
       storage: params.storage,
     };
     Logger.initialize({ debug: !!config.options?.debug, prefix: "[groundcover]" });
-    const enabled = config.options?.enabledEvents;
-    const stopObserving = !enabled?.length || enabled.includes("exceptions")
+    const stopObserving = isEventEnabled(config.options?.enabledEvents, "exceptions")
       ? observeGlobalErrors((error, fatal) => {
           if (!fatal) return;
           const atMs = Date.now();

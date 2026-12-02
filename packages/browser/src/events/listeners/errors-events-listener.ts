@@ -20,7 +20,7 @@ import {
   takeLastRethrown,
 } from "./callback-wrapping";
 import { supportsLongAnimationFrames } from "../hangs/long-animation-frames";
-import { isEventEnabled } from "../../config/enabled-events";
+import { isEventEnabled } from "@groundcover/rum-core/config/enabled-events";
 
 // Uncaught errors and unhandled rejections from the window listeners, and
 // whatever the app passes to captureException. The two entries stay apart:

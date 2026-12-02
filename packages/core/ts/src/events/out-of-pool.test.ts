@@ -15,8 +15,12 @@ describe("applyHooksOutsidePool", () => {
     expect(applyHooksOutsidePool(event, undefined, onError)).toBe(event);
   });
 
-  it("drops it when beforeSend says no, or throws; keeps it when beforeSend returns nothing", () => {
+  it("drops it when beforeSend returns anything falsy, as the pool does, or throws", () => {
     expect(applyHooksOutsidePool(crash(), { beforeSend: () => false }, onError)).toBeNull();
+    for (const nothing of [undefined, null]) {
+      expect(applyHooksOutsidePool(crash(), { beforeSend: () => nothing as unknown as boolean }, onError)).toBeNull();
+    }
+    expect(applyHooksOutsidePool(crash(), { beforeSend: (event) => event as unknown as boolean }, onError)).not.toBeNull();
     const broken = new Error("broken hook");
     expect(
       applyHooksOutsidePool(
@@ -30,16 +34,26 @@ describe("applyHooksOutsidePool", () => {
       )
     ).toBeNull();
     expect(onError).toHaveBeenCalledWith(broken);
-    expect(applyHooksOutsidePool(crash(), { beforeSend: () => undefined as unknown as boolean }, onError)).not.toBeNull();
   });
 
-  it("uses what enrichEvent returns", () => {
+  it("uses what enrichEvent returns, or the copy it edited when it returns nothing", () => {
     const enriched = applyHooksOutsidePool(
       crash(),
       { enrichEvent: (event) => ({ ...event, attributes: { ...event.attributes, team: "payments" } }) },
       onError
     );
     expect(enriched?.attributes).toMatchObject({ error_type: "PageCrash", team: "payments" });
+    const edited = applyHooksOutsidePool(
+      crash(),
+      {
+        enrichEvent: (copy) => {
+          (copy.attributes as Record<string, unknown>).team = "search";
+          return undefined as unknown as BaseEvent;
+        },
+      },
+      onError
+    );
+    expect(edited?.attributes).toMatchObject({ error_type: "PageCrash", team: "search" });
   });
 
   it("sends the event as built when enrichEvent edits it and throws, or returns something unusable", () => {
@@ -94,5 +108,4 @@ describe("sendConfirmed", () => {
     await expect(sendConfirmed({ config: config(""), sendBatch, batch })).resolves.toBe(false);
     expect(sendBatch).not.toHaveBeenCalled();
   });
-
 });

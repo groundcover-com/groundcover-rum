@@ -6,20 +6,12 @@ import { APP_HANG, hangMessage } from "@groundcover/rum-core/events/errors/hang"
 import type { EnrichedEvent } from "@groundcover/rum-core/events/types";
 import type { SDKOptions } from "../../config/types";
 import { resolveHangThresholdMs } from "../hangs/hang-threshold";
-import {
-  blockedMs,
-  heaviestScript,
-  observeLongAnimationFrames,
-  pausedMs,
-  type LoafEntry,
-} from "../hangs/long-animation-frames";
-import { positionFromEntry, ScriptPositions, type ScriptPosition } from "../hangs/script-positions";
+import { heaviestScript, observeLongAnimationFrames, pausedMs, type LoafEntry } from "../hangs/long-animation-frames";
+import { POSITION_WAIT_MS, positionFromEntry, ScriptPositions, type ScriptPosition } from "../hangs/script-positions";
 import { hangAttributes, routeOf, type HangReport } from "../hangs/hang-event";
 import { DialogPauses } from "../hangs/dialog-pauses";
 import { PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
 
-/** How long a hang waits for its position before it's sent without one. */
-export const POSITION_WAIT_MS = 3_000;
 /**
  * Longer than this isn't a hang anyone waited out: the browser offers to close
  * a page frozen that long, and a gap that long is far more often a machine
@@ -41,7 +33,6 @@ export class HangsListener extends BaseListener {
   private threshold = 0;
   private stopObserving: (() => void) | null = null;
   private probe: TimerGapProbe | null = null;
-  private resting = false;
   private active = false;
 
   initialize(): void {
@@ -54,7 +45,6 @@ export class HangsListener extends BaseListener {
     });
     if (!this.stopObserving && TimerGapProbe.canRun()) {
       this.probe = new TimerGapProbe({ onGap: this.handleTimerGap });
-      this.resting = true;
       this.wake();
     }
   }
@@ -70,16 +60,14 @@ export class HangsListener extends BaseListener {
 
   /** Nobody has been here for the session's idle timeout: the probe stops. */
   rest(): void {
-    this.resting = true;
     this.probe?.stop();
   }
 
   /** The user is here: the probe starts again. */
   wake(): void {
-    if (!this.active || !this.probe || !this.resting) return;
+    if (!this.active) return;
     try {
-      this.resting = false;
-      this.probe.start();
+      this.probe?.start();
     } catch (error) {
       handleError(error);
     }
@@ -91,20 +79,18 @@ export class HangsListener extends BaseListener {
     try {
       // Most frames are far under the threshold: nothing else to work out.
       if (!(entry.duration >= this.threshold)) return;
-      const end = entry.startTime + entry.duration;
       // Time in alert() and the like isn't the app hanging. The frame should
       // count it, but not every Chrome build does, so the SDK's own record of
       // open dialogs counts too.
-      const dialogMs = this.dialogs.overlapMs(entry.startTime, end);
-      const paused = pausedMs(entry);
-      const blocked = blockedMs(entry, dialogMs, paused);
+      const paused = Math.max(pausedMs(entry), this.dialogs.overlapMs(entry.startTime, entry.startTime + entry.duration));
+      const blocked = entry.duration - paused;
       if (!isHang(blocked, this.threshold)) return;
       this.report({
         detector: "long-animation-frame",
         startedAtMs: epochMs(entry.startTime),
         blockedMs: blocked,
         frameDurationMs: entry.duration,
-        pausedMs: Math.max(paused, dialogMs),
+        pausedMs: paused,
         blockingDurationMs: entry.blockingDuration,
         scripts: entry.scripts,
         heaviest: heaviestScript(entry),
@@ -148,20 +134,17 @@ export class HangsListener extends BaseListener {
       return;
     }
 
-    let done = false;
-    const settle = (position: ScriptPosition | null): void => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
+    void Promise.race([
+      this.positions.lookup(script),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), POSITION_WAIT_MS)),
+    ]).then((position) => {
       if (!this.active) return;
       try {
         this.queueEvent(this.buildEvent(report, route, position));
       } catch (error) {
         handleError(error);
       }
-    };
-    const timer = setTimeout(() => settle(null), POSITION_WAIT_MS);
-    void this.positions.lookup(script).then(settle, () => settle(null));
+    });
   }
 
   buildEvent(report: HangReport, route: string, position: ScriptPosition | null): EnrichedEvent {

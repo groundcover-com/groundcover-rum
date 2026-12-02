@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolvePrivacy } from "@groundcover/rum-core/privacy/config";
-import { hangAttributes, routeOf, safeInvoker, scriptSummaries, type HangReport } from "./hang-event";
+import { hangAttributes, routeOf, safeInvoker, type HangReport } from "./hang-event";
 
 const MASKED = resolvePrivacy({});
 const ALLOW = resolvePrivacy({ privacy: { level: "allow" } } as never);
@@ -103,6 +103,25 @@ describe("hangAttributes", () => {
     expect(scripts[0]).toMatchObject({ invoker_type: "event-listener", source_char_position: 61_204, duration_ms: 3_051 });
   });
 
+  it("sends the frame's five longest scripts, longest first, with their timings", () => {
+    const scripts = Array.from({ length: 7 }, (_, i) => ({ duration: i * 100.4, invoker: `s${i}` }));
+    scripts[6] = { ...scripts[6]!, pauseDuration: 100.2, forcedStyleAndLayoutDuration: 20.7, sourceCharPosition: 9 } as never;
+    const sent = hangAttributes(frameReport({ scripts }), { route: "/", privacy: MASKED, position: null }).error_metadata!
+      .scripts as Array<Record<string, unknown>>;
+    expect(sent.map((script) => script.invoker)).toEqual(["s6", "s5", "s4", "s3", "s2"]);
+    expect(sent[0]).toEqual({
+      invoker: "s6",
+      invoker_type: "",
+      source_url: "",
+      source_function: "",
+      source_char_position: 9,
+      duration_ms: 602,
+      paused_ms: 100,
+      forced_style_and_layout_ms: 21,
+    });
+    expect(sent[1]).toMatchObject({ paused_ms: 0, forced_style_and_layout_ms: 0, source_char_position: -1 });
+  });
+
   it("sends the frame without a position when there is none", () => {
     const attributes = hangAttributes(frameReport(), { route: "/", privacy: MASKED, position: null });
     expect(attributes.error_stacktrace).toEqual([
@@ -140,32 +159,5 @@ describe("hangAttributes", () => {
       error_metadata: { detector: "timer-gap", precision_ms: 1_000, hang_duration_ms: 2_400 },
     });
     expect(attributes.error_metadata).not.toHaveProperty("scripts");
-  });
-});
-
-describe("scriptSummaries", () => {
-  it("keeps the longest scripts, with their timings, as hangs and INP send them", () => {
-    const summaries = scriptSummaries(
-      [
-        { duration: 10, invoker: "a" },
-        { duration: 300.4, invoker: "b", pauseDuration: 100.2, forcedStyleAndLayoutDuration: 20.7, sourceCharPosition: 9 },
-        { duration: 50, invoker: "c" },
-      ],
-      2,
-      MASKED
-    );
-    expect(summaries).toEqual([
-      {
-        invoker: "b",
-        invoker_type: "",
-        source_url: "",
-        source_function: "",
-        source_char_position: 9,
-        duration_ms: 300,
-        paused_ms: 100,
-        forced_style_and_layout_ms: 21,
-      },
-      expect.objectContaining({ invoker: "c", duration_ms: 50, paused_ms: 0, source_char_position: -1 }),
-    ]);
   });
 });

@@ -70,6 +70,12 @@ describe("PerformanceListener", () => {
     });
   });
 
+  it("caps a long INP target selector at 200 characters", () => {
+    reporters.INP!({ ...inp, attribution: { ...inp.attribution, interactionTarget: "div>".repeat(100) + "button" } });
+    const target = sent().attributes!["performance_metric_attribution.interaction_target"] as string;
+    expect(target.length).toBeLessThanOrEqual(200);
+  });
+
   it("keeps the other metrics' shape as it was", () => {
     reporters.LCP!({
       name: "LCP",

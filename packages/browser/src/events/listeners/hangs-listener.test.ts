@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
 import type { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import type { BaseEvent } from "@groundcover/rum-core/events/types";
 import { msToNs } from "@groundcover/rum-core/common/global";
-import { HangsListener, MAX_HANG_MS, POSITION_WAIT_MS } from "./hangs-listener";
+import { HangsListener, MAX_HANG_MS } from "./hangs-listener";
+import { POSITION_WAIT_MS } from "../hangs/script-positions";
 import type { LoafEntry, LoafScript } from "../hangs/long-animation-frames";
 
 // A PerformanceObserver that lists long-animation-frame, so the tests hand
@@ -22,6 +23,13 @@ class FakeObserver {
     deliver = null;
   }
 }
+
+// The page's fetch, as the script reader takes it when it loads.
+const fetchStub = vi.hoisted(() => {
+  const stub = vi.fn();
+  globalThis.fetch = stub as unknown as typeof fetch;
+  return stub;
+});
 
 const APP_SCRIPT = "https://app.example.com/assets/index-3f9a.js";
 const BUNDLE = `${"x".repeat(100)}\nfunction applyFilters(){}`;
@@ -47,14 +55,11 @@ const frame = (overrides: Partial<LoafEntry> = {}): LoafEntry => ({
 
 describe("HangsListener (Long Animation Frames)", () => {
   const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
-  const savedFetch = globalThis.fetch;
-  let config: ConfigManager;
   let addEvent: ReturnType<typeof vi.fn>;
-  let fetchStub: ReturnType<typeof vi.fn>;
   let listener: HangsListener;
 
   const start = (options: Record<string, unknown> = {}) => {
-    config = new ConfigManager();
+    const config = new ConfigManager();
     config.initialize({ appId: "app", options: { enabledEvents: ["hangs"], ...options } } as never);
     listener = new HangsListener({ config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() });
     listener.initialize();
@@ -86,15 +91,14 @@ describe("HangsListener (Long Animation Frames)", () => {
     Object.defineProperty(globalThis, "PerformanceObserver", { value: FakeObserver, writable: true, configurable: true });
     window.location.href = "https://app.example.com/orders/1234";
     addEvent = vi.fn();
-    fetchStub = vi.fn(async () => new Response(BUNDLE, { status: 200, headers: { "content-type": "text/javascript" } }));
-    globalThis.fetch = fetchStub as unknown as typeof fetch;
+    fetchStub.mockReset();
+    fetchStub.mockImplementation(async () => new Response(BUNDLE, { status: 200, headers: { "content-type": "text/javascript" } }));
   });
 
   afterEach(() => {
     listener?.destroy();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    globalThis.fetch = savedFetch;
     if (savedObserver) Object.defineProperty(globalThis, "PerformanceObserver", savedObserver);
     else delete (globalThis as Record<string, unknown>).PerformanceObserver;
   });
@@ -152,6 +156,30 @@ describe("HangsListener (Long Animation Frames)", () => {
     deliver!([frame({ duration: 3_500, scripts: [script({ duration: 3_400, pauseDuration: 3_000 })] })]);
     await settle();
     expect(hangs()).toHaveLength(0);
+  });
+
+  it("leaves out time in a dialog the SDK saw open when the browser counted less", async () => {
+    let now = 1_100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const saved = Object.getOwnPropertyDescriptor(window, "alert")!;
+    onTestFinished(() => void Object.defineProperty(window, "alert", saved));
+    const alert = () => {
+      now += 3_000;
+    };
+    Object.defineProperty(window, "alert", { value: alert, writable: true, configurable: true });
+    start();
+    // Open from 1.1 s to 4.1 s; the frame runs from 1 s.
+    window.alert("Saved");
+    // The browser counted none of it: 500 ms of code.
+    deliver!([frame({ duration: 3_500, scripts: [script({ duration: 3_400, pauseDuration: 0 })] })]);
+    // It counted it too: not twice.
+    deliver!([frame({ duration: 5_500, scripts: [script({ duration: 5_400, pauseDuration: 3_000 })] })]);
+    await settle();
+    expect(hangs()).toHaveLength(1);
+    expect(hangs()[0]!.attributes).toMatchObject({
+      "error_metadata.hang_duration_ms": 2_500,
+      "error_metadata.paused_ms": 3_000,
+    });
   });
 
   it("doesn't send a frame longer than 2 minutes", async () => {
@@ -249,7 +277,6 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
   let perf: number;
   let wall: number;
   let addEvent: ReturnType<typeof vi.fn>;
-  let config: ConfigManager;
   let listener: HangsListener;
 
   class ObserverWithoutFrames {
@@ -259,7 +286,7 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
   }
 
   const start = (options: Record<string, unknown> = {}) => {
-    config = new ConfigManager();
+    const config = new ConfigManager();
     config.initialize({ appId: "app", options: { enabledEvents: ["hangs"], ...options } } as never);
     listener = new HangsListener({ config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() });
     listener.initialize();
@@ -345,6 +372,8 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
       perf += 3_000;
       wall += 3_000;
     });
+    const saved = Object.getOwnPropertyDescriptor(window, "alert")!;
+    onTestFinished(() => void Object.defineProperty(window, "alert", saved));
     Object.defineProperty(window, "alert", { value: alert, writable: true, configurable: true });
     listener.destroy();
     start();

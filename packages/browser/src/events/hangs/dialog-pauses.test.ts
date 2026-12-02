@@ -36,22 +36,13 @@ describe("DialogPauses", () => {
   });
 
   it("passes the dialog's result through", () => {
-    const savedConfirm = Object.getOwnPropertyDescriptor(window, "confirm");
-    const hostConfirm = vi.fn(() => {
+    pauses.start();
+    hostAlert.mockImplementationOnce(() => {
       now += 2_000;
       return true;
     });
-    Object.defineProperty(window, "confirm", { value: hostConfirm, writable: true, configurable: true });
-    try {
-      pauses.start();
-      expect(window.confirm("Delete?")).toBe(true);
-      expect(hostConfirm).toHaveBeenCalledWith("Delete?");
-      expect(pauses.overlapMs(0, 10_000)).toBe(2_000);
-    } finally {
-      pauses.stop();
-      if (savedConfirm) Object.defineProperty(window, "confirm", savedConfirm);
-      else delete (window as unknown as Record<string, unknown>).confirm;
-    }
+    expect(window.alert("Delete?") as unknown).toBe(true);
+    expect(pauses.overlapMs(0, 10_000)).toBe(2_000);
   });
 
   it("records the pause even when the dialog throws", () => {

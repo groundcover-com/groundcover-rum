@@ -19,10 +19,11 @@ import type { GroundcoverNativeModule, PendingCrashRecord, PendingJsFatal } from
 import { clearPendingCrashReports, readPendingCrashReports } from "../platform/native-bridge";
 import type { SessionSnapshot } from "../platform/session-snapshot";
 import { createRnBatchSender } from "../internal/rn-batch-sender";
-// The shared reporter, not a private copy. Every one of this module's three catch sites is
-// somewhere a second throw costs records — the loop abandons the ones queued behind it, the outer
-// `.catch` becomes an unhandled rejection. Uniform on purpose: one wrapped site and two bare ones
-// is how the next reader concludes the bare ones are safe.
+// The shared reporter, not a private copy. Everywhere this module reports an error (its two catch
+// sites, and the hooks' through applyHooksOutsidePool) a second throw costs records: the loop
+// abandons the ones queued behind it, the outer `.catch` becomes an unhandled rejection. Uniform
+// on purpose: one wrapped site and two bare ones is how the next reader concludes the bare ones
+// are safe.
 import { reportSafely } from "../internal/report-safely";
 
 // Reports crashes that killed a PREVIOUS run. Deliberately not a listener: a crashed

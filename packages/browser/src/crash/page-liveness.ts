@@ -1,4 +1,4 @@
-import { getLocalStoragePlatform } from "../platform/web-platform";
+import { webStorage } from "../platform/web-platform";
 
 // What the page recorder and the crash reporter share: the names they meet
 // under, and the browser checks both make before they start.
@@ -37,7 +37,7 @@ export function canTrackPageLife(): boolean {
       typeof document !== "undefined" &&
       window.top === window &&
       webLocks() !== null &&
-      getLocalStoragePlatform() !== null
+      webStorage("localStorage") !== null
     );
   } catch {
     // Reading `top` or localStorage can throw in sandboxed embeddings.

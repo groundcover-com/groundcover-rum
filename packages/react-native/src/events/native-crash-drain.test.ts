@@ -322,75 +322,6 @@ describe("drainNativeCrashReports", () => {
     expect(native.clearPendingCrashReports).toHaveBeenCalledWith(["crash-1"]);
   });
 
-  // A THROWING callback, as opposed to one that returns false. The same hazard as the `false`
-  // return — "Ack anyway — leaving it would retry forever": a throw that propagated out of
-  // `reportOne` would be logged by `runDrain` and leave the record un-acked, retried on every
-  // launch, forever, because the callback keeps throwing. Worse than a slow leak: the pending
-  // directory is capped at 10 records, so a permanently stuck one crowds out later crashes.
-  //
-  // Acking matches what the live path does — `EventsPool` contains a throwing `beforeSend` and
-  // drops that event (the playground's `callbacks-throw` preset exists for exactly that) — so a
-  // host with a broken callback loses the report either way. The choice here is between losing it
-  // once and losing it plus every crash that follows.
-  it("acks a record whose beforeSend throws, instead of retrying it forever", async () => {
-    const native = nativeStub([record()]);
-
-    await drain(
-      native,
-      configManager({
-        beforeSend: () => {
-          throw new Error("host beforeSend is broken");
-        },
-      })
-    );
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(native.clearPendingCrashReports).toHaveBeenCalledWith(["crash-1"]);
-  });
-
-  // enrichEvent is the recoverable one: the event is already built and valid, so a broken
-  // enricher costs its added attributes, not the crash report.
-  it("still delivers the report when enrichEvent throws", async () => {
-    const native = nativeStub([record()]);
-
-    await drain(
-      native,
-      configManager({
-        enrichEvent: () => {
-          throw new Error("host enrichEvent is broken");
-        },
-      })
-    );
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(native.clearPendingCrashReports).toHaveBeenCalledWith(["crash-1"]);
-  });
-
-  // The hook gets a copy, so one that changes the event and then throws leaves no trace. This
-  // report is acked once sent, so what ships is the only copy kept.
-  it("sends the report exactly as built when enrichEvent changes it and then throws", async () => {
-    const native = nativeStub([record()]);
-
-    await drain(
-      native,
-      configManager({
-        enrichEvent: (event: { timestamp: number; attributes: Record<string, unknown> }) => {
-          event.timestamp = 1;
-          event.attributes["error_message"] = "rewritten by the hook";
-          delete (event.attributes["error_metadata"] as Record<string, unknown>)["crash_report_id"];
-          throw new Error("host enrichEvent broke halfway");
-        },
-      })
-    );
-
-    const event = sentBatches(fetchMock)[0]!.events[0]! as Record<string, unknown>;
-    expect(event["timestamp"]).toBe(msToNs(CRASH_EPOCH_MS));
-    const attrs = event["attributes"] as Record<string, unknown>;
-    expect(attrs["error_message"]).not.toBe("rewritten by the hook");
-    expect(attrs["error_metadata.crash_report_id"]).toBe("crash-1");
-    expect(native.clearPendingCrashReports).toHaveBeenCalledWith(["crash-1"]);
-  });
-
   it("applies enrichEvent", async () => {
     const native = nativeStub([record()]);
     const enrichEvent = (event: { attributes: Record<string, unknown> }) => ({
@@ -402,33 +333,6 @@ describe("drainNativeCrashReports", () => {
 
     const attrs = sentBatches(fetchMock)[0]!.events[0]!.attributes as Record<string, unknown>;
     expect(attrs["tenant"]).toBe("acme");
-  });
-
-  // A host `enrichEvent` that returns a malformed object must not put it on the wire.
-  // The pool validates its result and drops; this path cannot drop (a fatal is the most
-  // valuable event the SDK sends) so it falls back to the built event instead.
-  it("ignores an enrichEvent result that is not a usable event", async () => {
-    const native = nativeStub([record()]);
-
-    await drain(native, configManager({ enrichEvent: () => ({}) }));
-
-    const [batch] = sentBatches(fetchMock);
-    const event = batch!.events[0]! as Record<string, unknown>;
-    expect(event["type"]).toBe("exception");
-    expect(event["timestamp"]).toBe(msToNs(CRASH_EPOCH_MS));
-    const attrs = event["attributes"] as Record<string, unknown>;
-    expect(attrs["error_type"]).toBe("SIGSEGV");
-  });
-
-  it("keeps the built event when enrichEvent returns undefined", async () => {
-    const native = nativeStub([record()]);
-
-    await drain(native, configManager({ enrichEvent: () => undefined }));
-
-    const [batch] = sentBatches(fetchMock);
-    const event = batch!.events[0]! as Record<string, unknown>;
-    expect(event["type"]).toBe("exception");
-    expect((event["attributes"] as Record<string, unknown>)["error_type"]).toBe("SIGSEGV");
   });
 
   it("drops and acks a record whose snapshot is missing or corrupt", async () => {

@@ -1,7 +1,6 @@
 // web-vitals is bundled into dist/, one module per metric, so only what the SDK
 // uses ships and no resolver has to find web-vitals' own entry points. INP comes
-// from the attribution build: the same value, plus what caused it (see
-// inp-attribution.ts).
+// from the attribution build: the same value, plus what caused it.
 import { onCLS } from "web-vitals/onCLS.js";
 import { onFCP } from "web-vitals/onFCP.js";
 import { onLCP } from "web-vitals/onLCP.js";
@@ -12,7 +11,7 @@ import { BaseListener } from "@groundcover/rum-core/events/listeners/base-listen
 import { PerformanceEventAttributes } from "@groundcover/rum-core/events/types";
 import { BaseEvent } from "@groundcover/rum-core/events/types";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
-import { inpAttribution } from "./inp-attribution";
+import { truncate } from "@groundcover/rum-core/common/text";
 
 export class PerformanceListener extends BaseListener {
   initialize() {
@@ -43,7 +42,17 @@ export class PerformanceListener extends BaseListener {
       performance_metric_navigation_type: metric.navigationType || "",
     };
     if (metric.name === "INP" && "attribution" in metric) {
-      event.performance_metric_attribution = inpAttribution(metric.attribution);
+      // Which element, what kind of input, and where the time went (waiting
+      // to start, running the handlers, drawing the next frame).
+      const { attribution } = metric;
+      event.performance_metric_attribution = {
+        interaction_target: truncate({ text: attribution.interactionTarget, maxLength: 200 }),
+        interaction_type: attribution.interactionType,
+        input_delay_ms: Math.round(attribution.inputDelay),
+        processing_duration_ms: Math.round(attribution.processingDuration),
+        presentation_delay_ms: Math.round(attribution.presentationDelay),
+        load_state: attribution.loadState,
+      };
     }
 
     return this.enricher.enrich({

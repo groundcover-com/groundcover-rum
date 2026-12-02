@@ -84,7 +84,6 @@ describe("PageLifeRecorder", () => {
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS - 1_000);
     await settleLocks();
     expect(store.read(PAGE)!.lastSeenAt).toBe(1_700_000_005_000);
-    expect(store.read(PAGE)).not.toHaveProperty("lastAction");
   });
 
   it("records the page's view after the user's input, outside the input's own task", async () => {
@@ -154,7 +153,7 @@ describe("PageLifeRecorder", () => {
 
     window.dispatchEvent(new Event("pagehide"));
     expect(store.read(PAGE)).toBeNull();
-    press("pointerdown");
+    setVisibility("hidden");
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
     await settleLocks();
     expect(store.read(PAGE)).toBeNull();
@@ -213,5 +212,4 @@ describe("PageLifeRecorder", () => {
     await settleLocks();
     expect(store.read(PAGE)!.session.user).toEqual({});
   });
-
 });

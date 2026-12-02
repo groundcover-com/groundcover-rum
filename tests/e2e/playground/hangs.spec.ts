@@ -250,8 +250,8 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("an error thrown in a click handler is still reported in full", async ({ page }) => {
-    // The SDK wraps callbacks only where there are no Long Animation Frames;
-    // either way, the error arrives with its message and frames.
+    // The SDK wraps callbacks unless hangs is on in a browser with Long
+    // Animation Frames; either way, the error arrives with its message and frames.
     await open(page);
 
     await page.getByText("Throw Error").click();

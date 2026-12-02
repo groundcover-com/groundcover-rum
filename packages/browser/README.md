@@ -132,7 +132,7 @@ groundcover.init({
 | `sessionSampleRate` | `number` | `1` | Fraction of sessions captured (0–1). |
 | `enabledEvents` | `Array<…>` | `[]` | Instrumentations to enable. **Empty = all.** Members: `dom`, `network`, `exceptions`, `logs`, `pageload`, `navigation`, `performance`, `replay`, `hangs`, `crashes`. A list you pass turns on only what it names, so add `hangs` and `crashes` to keep them (from `2.5.0`). Note: `replay` still requires an explicit [`startReplayRecording()`](#session-replay) call — it never auto-starts. |
 | `excludedUrls` | `Array<string \| RegExp>` | — | Network requests matching these are not captured. `data:` and `blob:` URLs are never captured: they are read from memory, not the network. |
-| `hangThresholdMs` | `number` | `2000` | From `2.5.0`. How long the main thread must be blocked before an `AppHang` is sent, in ms (250–60000; anything else falls back to 2000 with a warning). Values under 1000 act as 1000 in Safari and Firefox. See [Hangs](#hangs-apphang). |
+| `hangThresholdMs` | `number` | `2000` | From `2.5.0`. How long the main thread must be blocked before an `AppHang` is sent, in ms (250–60000; anything else falls back to 2000 with a warning). Values under 1000 act as 1000 in Safari and Firefox. Read at `init()`: `updateConfig` doesn't change it. See [Hangs](#hangs-apphang). |
 | `sessionMaxDuration` | `number` | `4h` | Target max session length in ms (1 min – 8 h). See [session lifecycle](#session-lifecycle). |
 | `beforeSend` | `(event) => boolean` | — | Drop gate — return `false` to discard an event. Runs after redaction/enrichment; see [event lifecycle](#architecture). |
 | `enrichEvent` | `(event) => event` | — | Mutate/replace an event before batching. Runs right after `beforeSend`; see [event lifecycle](#architecture). |
@@ -519,10 +519,11 @@ block started, by the wall clock, so it's right even after the computer slept.
   the frame's five longest scripts with what started each, such as `BUTTON#pay.onclick`. URLs in
   those are redacted as the page URL is. When the browser gives only an offset into the script, the
   SDK reads the script's text to find the line: only a script from the page's own origin, never the
-  page itself; usually from the HTTP cache, at most once per script, and never reported as a
+  page itself; usually from the HTTP cache, once per position in a script, and never reported as a
   `network` event. A Content-Security-Policy whose `connect-src` leaves out the page's own origin
-  blocks the read (and reports it, if the policy reports violations); after one read fails, the SDK
-  reads no more on that page, and the hang is sent without a line.
+  blocks the read (and reports it, if the policy reports violations). After the browser refuses a
+  read (CSP or network), or a read takes over 3 seconds, the SDK reads no more on that page, and
+  the hang is sent without a line.
 - **Safari and Firefox** have no Long Animation Frames, so a timer that should run every second
   measures how late it runs. The event is the same, with no stack frame and
   `error_metadata.precision_ms: 1000`; `hangThresholdMs` values under 1000 act as 1000 there. The

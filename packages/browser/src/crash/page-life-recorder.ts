@@ -23,18 +23,18 @@ export interface PageLifeRecorderDeps {
 
 // - waiting: started, but a prerendered page isn't shown yet.
 // - recording: keeps its snapshot, and its lock.
-// - leaving: `beforeunload` ran; the leave may still be cancelled.
-// - cached: `pagehide` ran; the page is in the back/forward cache, or gone.
+// - left: `beforeunload` or `pagehide` ran. The page is gone, in the
+//   back/forward cache, or still here after a cancelled leave.
 // - stopped: not started, or the SDK was destroyed.
-type State = "waiting" | "recording" | "leaving" | "cached" | "stopped";
+type State = "waiting" | "recording" | "left" | "stopped";
 
 // Records that this page is alive, so a later page load can tell whether it
 // died: a snapshot in localStorage, kept while the page holds its Web Lock
 // (see page-liveness.ts).
 //
 // Written when the page is shown, when its visibility changes, and after the
-// user's input (a pointer, a key, back or forward) no more than once per 5 s,
-// never inside the interaction's own task. It holds no events: what the user
+// user's input (a pointer, a key, back or forward) or a route change, no more
+// than once per 5 s, never inside the interaction's own task. It holds no events: what the user
 // did before a crash is in the session's own events. Deleted, and the lock let go, when the page is left:
 // on `beforeunload` as well as `pagehide`, since Firefox decides whether a page
 // can go in the back/forward cache before `pagehide` runs, and a page holding a
@@ -62,9 +62,9 @@ export class PageLifeRecorder {
     this.state = "waiting";
     for (const type of ACTIVITY_EVENTS) window.addEventListener(type, this.onActivity, ACTIVITY_OPTIONS);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    window.addEventListener("beforeunload", this.onBeforeUnload);
+    window.addEventListener("beforeunload", this.onLeave);
     // Capture, so this runs before the SDK's own pagehide send.
-    window.addEventListener("pagehide", this.onPageHide, true);
+    window.addEventListener("pagehide", this.onLeave, true);
     window.addEventListener("pageshow", this.onPageShow);
     // A prerendered page isn't shown yet: nobody can see it die.
     this.cancelActivation = whenActivated(() => {
@@ -81,13 +81,13 @@ export class PageLifeRecorder {
     this.cancelActivation = null;
     for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, this.onActivity, ACTIVITY_OPTIONS);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
-    window.removeEventListener("beforeunload", this.onBeforeUnload);
-    window.removeEventListener("pagehide", this.onPageHide, true);
+    window.removeEventListener("beforeunload", this.onLeave);
+    window.removeEventListener("pagehide", this.onLeave, true);
     window.removeEventListener("pageshow", this.onPageShow);
     this.detach();
   }
 
-  /** The envelope changed (the user, the session id): record it soon. */
+  /** The envelope or the route changed: record it soon. */
   touch(): void {
     this.scheduleWrite();
   }
@@ -173,33 +173,25 @@ export class PageLifeRecorder {
   private onActivity = (): void => {
     try {
       // The user is still here: a leave they cancelled is over.
-      if (this.state === "leaving") this.state = "recording";
+      if (this.state === "left") this.state = "recording";
       this.scheduleWrite();
     } catch (error) {
       handleError(error);
     }
   };
 
-  private onBeforeUnload = (): void => {
+  private onLeave = (): void => {
     try {
-      if (this.state === "recording") this.state = "leaving";
+      if (this.state === "recording") this.state = "left";
       this.detach();
     } catch (error) {
       handleError(error);
     }
   };
 
-  private onPageHide = (): void => {
-    try {
-      if (this.state === "recording" || this.state === "leaving") this.state = "cached";
-      this.detach();
-    } catch (error) {
-      handleError(error);
-    }
-  };
-
+  // Restored from the back/forward cache.
   private onPageShow = (event: PageTransitionEvent): void => {
-    if (!event.persisted || this.state !== "cached") return;
+    if (!event.persisted || this.state !== "left") return;
     this.state = "recording";
     this.writeNow();
   };

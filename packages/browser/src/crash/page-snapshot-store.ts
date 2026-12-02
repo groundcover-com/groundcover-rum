@@ -1,6 +1,7 @@
 import type { SessionAttributes } from "@groundcover/rum-core/events/types";
+import { SafeStorage } from "@groundcover/rum-core/common/storage";
 import type { LocationAttributes } from "../config/types";
-import { getLocalStoragePlatform } from "../platform/web-platform";
+import { webStorage } from "../platform/web-platform";
 
 // What the next page load needs to report a page that died: one snapshot per
 // live page, in localStorage so any later page of the app on this origin can
@@ -37,64 +38,41 @@ export function envelopeForSnapshot(session: SessionAttributes): SessionAttribut
 
 export class PageSnapshotStore {
   private readonly prefix: string;
+  // Full or blocked: a write is dropped and a read finds nothing; nothing else breaks.
+  private readonly safe: SafeStorage;
 
-  constructor(appId: string, private readonly storage: Storage | null = getLocalStoragePlatform()) {
+  constructor(appId: string, private readonly storage: Storage | null = webStorage("localStorage")) {
     this.prefix = `${KEY_PREFIX}${appId}:`;
+    this.safe = new SafeStorage(storage);
   }
 
   write(snapshot: PageSnapshot): void {
-    try {
-      this.storage?.setItem(this.prefix + snapshot.pageId, JSON.stringify(snapshot));
-    } catch {
-      // Full or blocked: this page goes unrecorded, nothing else breaks.
-    }
+    this.safe.setItem(this.prefix + snapshot.pageId, JSON.stringify(snapshot));
   }
 
+  /** The page's snapshot; null when there's none, or it can't be read. */
   read(pageId: string): PageSnapshot | null {
-    return parse(this.raw(pageId), pageId);
+    return parse(this.safe.getItem(this.prefix + pageId), pageId);
   }
 
   remove(pageId: string): void {
-    try {
-      this.storage?.removeItem(this.prefix + pageId);
-    } catch {
-      // Blocked: a later scan finds it again.
-    }
+    this.safe.removeItem(this.prefix + pageId);
   }
 
-  /** Every snapshot of this app. One that can't be read is deleted. */
-  list(): PageSnapshot[] {
-    const snapshots: PageSnapshot[] = [];
-    for (const key of this.keys()) {
-      const pageId = key.slice(this.prefix.length);
-      const snapshot = parse(this.raw(pageId), pageId);
-      if (snapshot) snapshots.push(snapshot);
-      else this.remove(pageId);
-    }
-    return snapshots;
-  }
-
-  private raw(pageId: string): string | null {
-    try {
-      return this.storage?.getItem(this.prefix + pageId) ?? null;
-    } catch {
-      return null;
-    }
-  }
-
-  private keys(): string[] {
-    const keys: string[] = [];
+  /** The page id of every snapshot of this app. */
+  pageIds(): string[] {
+    const ids: string[] = [];
     try {
       const storage = this.storage;
-      if (!storage) return keys;
+      if (!storage) return ids;
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
-        if (key?.startsWith(this.prefix)) keys.push(key);
+        if (key?.startsWith(this.prefix)) ids.push(key.slice(this.prefix.length));
       }
     } catch {
       // Blocked mid-scan: what was read so far.
     }
-    return keys;
+    return ids;
   }
 }
 

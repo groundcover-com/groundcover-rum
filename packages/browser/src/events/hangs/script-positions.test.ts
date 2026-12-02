@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { positionAt, positionFromEntry, ScriptPositions } from "./script-positions";
+import { POSITION_WAIT_MS, positionAt, positionFromEntry, ScriptPositions } from "./script-positions";
+
+// The page's fetch, as the module takes it when it loads.
+const fetchStub = vi.hoisted(() => {
+  const stub = vi.fn();
+  globalThis.fetch = stub as unknown as typeof fetch;
+  return stub;
+});
 
 describe("positionAt", () => {
-  it("counts lines and columns from 1, as V8 does", () => {
+  it("counts lines and columns from 1, with lines ending at \\n", () => {
     const text = "abc\ndef\nghi";
     expect(positionAt(text, 0)).toEqual({ lineno: 1, colno: 1 });
     expect(positionAt(text, 2)).toEqual({ lineno: 1, colno: 3 });
@@ -47,9 +54,7 @@ describe("positionFromEntry", () => {
 });
 
 describe("ScriptPositions", () => {
-  const savedFetch = globalThis.fetch;
   const APP_SCRIPT = "https://app.example.com/assets/index-3f9a.js";
-  let fetchStub: ReturnType<typeof vi.fn>;
   let body: string;
   let contentType: string;
 
@@ -57,12 +62,12 @@ describe("ScriptPositions", () => {
     window.location.href = "https://app.example.com/checkout?step=2#top";
     body = "line one\nconst f = () => {};\n";
     contentType = "application/javascript";
-    fetchStub = vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": contentType } }));
-    globalThis.fetch = fetchStub as unknown as typeof fetch;
+    fetchStub.mockReset();
+    fetchStub.mockImplementation(async () => new Response(body, { status: 200, headers: { "content-type": contentType } }));
   });
 
   afterEach(() => {
-    globalThis.fetch = savedFetch;
+    globalThis.fetch = fetchStub as unknown as typeof fetch;
     vi.restoreAllMocks();
   });
 
@@ -89,12 +94,11 @@ describe("ScriptPositions", () => {
     expect(fetchStub).toHaveBeenCalledTimes(2);
   });
 
-  it("reads with the fetch the page had when the SDK started, not a wrapper added later", async () => {
-    const positions = new ScriptPositions();
+  it("reads with the fetch the page had when the SDK loaded, not a wrapper added later", async () => {
     const original = fetchStub as unknown as typeof fetch;
     const wrapper = vi.fn((input: RequestInfo | URL, init?: RequestInit) => original(new Request(input, init)));
     globalThis.fetch = wrapper as unknown as typeof fetch;
-    await positions.lookup(script());
+    await new ScriptPositions().lookup(script());
     expect(wrapper).not.toHaveBeenCalled();
     expect(fetchStub).toHaveBeenCalledTimes(1);
   });
@@ -113,13 +117,15 @@ describe("ScriptPositions", () => {
     ] as unknown as PerformanceEntryList);
     const positions = new ScriptPositions();
     expect(positions.canRead(script({ sourceURL: "https://app.example.com/checkout?step=2" }))).toBe(false);
-    // Nor the page the app was loaded as, after a route change.
-    window.history.pushState({}, "", "/orders/1234");
+    // Nor the page the app was loaded as, nor its new route, after a route change.
+    window.history.pushState({}, "", "/orders/1234#tab");
     expect(positions.canRead(script({ sourceURL: "https://app.example.com/checkout?step=2" }))).toBe(false);
+    expect(positions.canRead(script({ sourceURL: "https://app.example.com/orders/1234" }))).toBe(false);
   });
 
-  it("doesn't read without an offset", () => {
+  it("doesn't read without an offset past the start", () => {
     const positions = new ScriptPositions();
+    expect(positions.canRead(script({ sourceCharPosition: 0 }))).toBe(false);
     expect(positions.canRead(script({ sourceCharPosition: -1 }))).toBe(false);
     expect(positions.canRead(script({ sourceCharPosition: undefined }))).toBe(false);
     expect(positions.canRead(script({ sourceURL: "" }))).toBe(false);
@@ -137,6 +143,20 @@ describe("ScriptPositions", () => {
     expect(positions.canRead(script({ sourceCharPosition: 2 }))).toBe(false);
     await expect(positions.lookup(script({ sourceCharPosition: 2 }))).resolves.toBeNull();
     expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up a read that stalls, and reads no more on this page", async () => {
+    const stall = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(stall.signal);
+    fetchStub.mockImplementationOnce(
+      (_url: string, init: RequestInit) => new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+    );
+    const positions = new ScriptPositions();
+    const position = positions.lookup(script());
+    expect(timeout).toHaveBeenCalledWith(POSITION_WAIT_MS);
+    stall.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    await expect(position).resolves.toBeNull();
+    expect(positions.canRead(script({ sourceCharPosition: 2 }))).toBe(false);
   });
 
   it("has no position past the end of the text", async () => {

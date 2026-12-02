@@ -13,6 +13,7 @@ export * from "./events/types";
 // Configuration
 export * from "./config/types";
 export * from "./config/constants";
+export { isEventEnabled } from "./config/enabled-events";
 export { SDKConfig, type ConfigExtension } from "./config/sdk-config";
 export { ConfigManager } from "./config/config-manager";
 

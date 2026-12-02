@@ -1,5 +1,5 @@
 import { SDKConfigInput, SDKConfigUpdate } from "../config/types";
-import { isEventEnabled } from "../config/enabled-events";
+import { isEventEnabled } from "@groundcover/rum-core/config/enabled-events";
 import { InstrumentationManager } from "../events/instrumentation-manager";
 import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { BROWSER_CONFIG_EXTENSION } from "../config/config-extension";
@@ -22,7 +22,7 @@ import {
   resolveSamplingDecision,
 } from "@groundcover/rum-core/session/bootstrap";
 import {
-  getSessionStoragePlatform,
+  webStorage,
   makeWebViewProvider,
   getWebDeviceAttributes,
 } from "@/platform/web-platform";
@@ -49,7 +49,6 @@ interface CoreHandles {
   // Null when `crashes` is off or the browser can't (a frame, no Web Locks).
   pageLife: PageLifeRecorder | null;
 }
-
 
 // SessionManager is the browser SDK's COMPOSITION ROOT: it constructs every
 // core object (config, session state, pool, transporter, enricher,
@@ -130,7 +129,7 @@ export class SessionManager {
 
     this.logger.log("[session-manager] initialize called");
 
-    this.storage = new SafeStorage(getSessionStoragePlatform());
+    this.storage = new SafeStorage(webStorage("sessionStorage"));
     this.idGenerator = new RandomIdGenerator();
 
     const configManager = new ConfigManager(BROWSER_CONFIG_EXTENSION);
@@ -217,11 +216,14 @@ export class SessionManager {
       idGenerator: this.idGenerator,
     });
 
+    let pageLife: PageLifeRecorder | null = null;
     const instrumentationManager = new InstrumentationManager({
       config: configManager,
       session: sessionState,
       eventsPool,
       enricher,
+      // The crash snapshot names the page's route: write it when that changes.
+      onRouteChange: () => pageLife?.touch(),
     });
 
     // Everything past this point arms live resources (pool heartbeat timer,
@@ -230,7 +232,6 @@ export class SessionManager {
     // them down here and leave the SDK cleanly uninitialized instead of
     // leaking a timer/listener into the host app. Contained: init must never
     // crash the host.
-    let pageLife: PageLifeRecorder | null = null;
     try {
       eventsPool.initialize();
 

@@ -78,32 +78,8 @@ function functionNameOf(script: LoafScript): string {
   return truncate({ text: script.sourceFunctionName || "anonymous", maxLength: MAX_FUNCTION_CHARS });
 }
 
-export const roundedMs = (value: unknown): number | undefined =>
+const roundedMs = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined;
-
-/**
- * The longest `max` of these Long Animation Frames scripts, as hangs send them.
- * Invokers can hold URLs: redacted as the page URL's are.
- */
-export function scriptSummaries(
-  scripts: ReadonlyArray<LoafScript>,
-  max: number,
-  privacy: EffectivePrivacy
-): Array<Record<string, unknown>> {
-  return [...scripts]
-    .sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0))
-    .slice(0, max)
-    .map((script) => ({
-      invoker: safeInvoker(script.invoker ?? "", privacy),
-      invoker_type: script.invokerType ?? "",
-      source_url: script.sourceURL ?? "",
-      source_function: script.sourceFunctionName ?? "",
-      source_char_position: script.sourceCharPosition ?? -1,
-      duration_ms: roundedMs(script.duration) ?? 0,
-      paused_ms: roundedMs(script.pauseDuration) ?? 0,
-      forced_style_and_layout_ms: roundedMs(script.forcedStyleAndLayoutDuration) ?? 0,
-    }));
-}
 
 /** The `exception` attributes of a hang. */
 export function hangAttributes(
@@ -135,7 +111,20 @@ export function hangAttributes(
     metadata.paused_ms = roundedMs(report.pausedMs) ?? 0;
     metadata.blocking_duration_ms = roundedMs(report.blockingDurationMs);
     metadata.position = context.position?.source ?? "none";
-    metadata.scripts = scriptSummaries(report.scripts ?? [], MAX_SCRIPTS, context.privacy);
+    // The longest few, longest first. Invokers can hold URLs: redacted as the page URL's are.
+    metadata.scripts = [...(report.scripts ?? [])]
+      .sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0))
+      .slice(0, MAX_SCRIPTS)
+      .map((script) => ({
+        invoker: safeInvoker(script.invoker ?? "", context.privacy),
+        invoker_type: script.invokerType ?? "",
+        source_url: script.sourceURL ?? "",
+        source_function: script.sourceFunctionName ?? "",
+        source_char_position: script.sourceCharPosition ?? -1,
+        duration_ms: roundedMs(script.duration) ?? 0,
+        paused_ms: roundedMs(script.pauseDuration) ?? 0,
+        forced_style_and_layout_ms: roundedMs(script.forcedStyleAndLayoutDuration) ?? 0,
+      }));
   }
 
   return {

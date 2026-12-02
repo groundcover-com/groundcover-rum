@@ -1,5 +1,5 @@
 import { Logger } from "@groundcover/rum-core/common/logger";
-import { isEventEnabled } from "../config/enabled-events";
+import { isEventEnabled } from "@groundcover/rum-core/config/enabled-events";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import { RandomIdGenerator } from "@groundcover/rum-core/common/id-generator";
 
@@ -83,6 +83,8 @@ export interface InstrumentationManagerDeps {
   session: SessionState;
   eventsPool: EventsPool;
   enricher: EventEnricher;
+  /** The page's route changed (pushState, replaceState, back or forward, a hash route). */
+  onRouteChange?: () => void;
 }
 
 // The browser's instrumentation orchestrator: constructs and owns the DOM
@@ -96,6 +98,7 @@ export class InstrumentationManager {
   private readonly configManager: ConfigManager;
   private readonly session: SessionState;
   private readonly enricher: EventEnricher;
+  private readonly onRouteChange: (() => void) | undefined;
   // Rotation context = "was replay actively recording?" — captured before the
   // rotation stops it, consumed after the id flip to resume under the new id.
   private readonly lifecycle: SessionLifecycle<boolean>;
@@ -124,6 +127,7 @@ export class InstrumentationManager {
     this.session = deps.session;
     this.eventsPool = deps.eventsPool;
     this.enricher = deps.enricher;
+    this.onRouteChange = deps.onRouteChange;
 
     this.manualEvents = new ManualEventEmitter({
       config: this.configManager,
@@ -224,8 +228,6 @@ export class InstrumentationManager {
       actualEnabledEvents.push("exceptions");
     }
 
-    // Before network: the hang script reader keeps the page's own fetch, not
-    // the SDK's wrapper, so its reads are neither reported nor traced.
     if (enabled("hangs")) {
       this.hangsListener = new HangsListener(this.listenerDeps());
       this.hangsListener.initialize();
@@ -245,7 +247,10 @@ export class InstrumentationManager {
     }
 
     // we always initialize the navigation listener, even if it's not enabled, so we can track navigations manually
-    this.navigationListener = new NavigationListener(this.listenerDeps(), { isEnabled: enabled("navigation") });
+    this.navigationListener = new NavigationListener(this.listenerDeps(), {
+      isEnabled: enabled("navigation"),
+      onRouteChange: this.onRouteChange,
+    });
     this.navigationListener.initialize();
     actualEnabledEvents.push("navigation");
 

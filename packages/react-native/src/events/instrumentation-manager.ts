@@ -3,6 +3,7 @@ import {
   EventEnricher,
   EventsPool,
   handleError,
+  isEventEnabled,
   LogEventsListener,
   ManualEventEmitter,
   RandomIdGenerator,
@@ -156,8 +157,7 @@ export class RNInstrumentationManager {
   }
 
   private isEnabled(name: string): boolean {
-    const configured = this.configManager.getConfig()?.options?.enabledEvents;
-    return !configured || configured.length === 0 || configured.includes(name);
+    return isEventEnabled(this.configManager.getConfig()?.options?.enabledEvents, name);
   }
 
   instrument(): void {
