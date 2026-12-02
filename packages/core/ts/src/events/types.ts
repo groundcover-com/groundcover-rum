@@ -198,6 +198,13 @@ export type PerformanceEventAttributes = {
   performance_metric_value: number;
   performance_metric_id: string;
   performance_metric_navigation_type: string;
+  /**
+   * What made the metric what it is, where the platform can say. The browser
+   * sends it for INP: the element and kind of the interaction, how its time
+   * split between input delay, processing and presentation, and the scripts
+   * that ran longest in it.
+   */
+  performance_metric_attribution?: Record<string, unknown>;
 };
 
 export type EnrichedEvent<TType extends string = string> = BaseEvent<TType>;
