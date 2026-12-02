@@ -637,6 +637,89 @@ describe("wire-format golden contract", () => {
 
   // The shared requests. Each file in packages/core/wire is what one call sends after
   // presence, on the fixture clock.
+  it("sends a long animation frame as an AppHang exception, flattened like any other", async () => {
+    // Long Animation Frames, as Chrome delivers them. Other observers (web-vitals) get a no-op.
+    let deliver: ((entries: unknown[]) => void) | null = null;
+    vi.stubGlobal(
+      "PerformanceObserver",
+      class {
+        static supportedEntryTypes = ["long-animation-frame"];
+        constructor(private readonly callback: (list: { getEntries(): unknown[] }) => void) {}
+        observe(options: { type?: string }) {
+          if (options.type === "long-animation-frame") {
+            deliver = (entries) => this.callback({ getEntries: () => entries });
+          }
+        }
+        disconnect() {}
+      }
+    );
+    window.location.href = "https://app.example.com/feed/42";
+    initSDK();
+    simulatePresence();
+
+    deliver!([
+      {
+        startTime: 1_000,
+        duration: 3_100,
+        blockingDuration: 3_050,
+        scripts: [
+          {
+            duration: 3_000,
+            pauseDuration: 0,
+            invoker: "DIV#feed.onclick",
+            invokerType: "event-listener",
+            // Another origin, so the SDK doesn't read it and sends at once.
+            sourceURL: "https://cdn.example.net/widget.js",
+            sourceFunctionName: "render",
+            sourceCharPosition: 5_120,
+            forcedStyleAndLayoutDuration: 12,
+          },
+        ],
+      },
+    ]);
+    await drainAsyncSends();
+
+    const hang = allSentEvents(fetchMock).find((event) => event.attributes?.error_type === "AppHang");
+    const startedAt = performance.timeOrigin + 1_000;
+    expect(hang).toBeDefined();
+    expect(hang!.type).toBe("exception");
+    expect(hang!.timestamp).toBe(msToNs(startedAt));
+    expect(without(hang!.attributes ?? {}, ["location"])).toEqual({
+      error_type: "AppHang",
+      error_message: "Main thread blocked for 3100ms",
+      error_stacktrace: [
+        {
+          "error_stacktrace[0].filename": "https://cdn.example.net/widget.js",
+          "error_stacktrace[0].function": "render",
+          "error_stacktrace[0].lineno": 0,
+          "error_stacktrace[0].colno": 0,
+        },
+      ],
+      error_fingerprint: "AppHang:event-listener:/feed/#:render",
+      error_handled: false,
+      "error_metadata.detector": "long-animation-frame",
+      "error_metadata.hang_duration_ms": 3_100,
+      "error_metadata.hang_started_at": Math.round(startedAt),
+      "error_metadata.recovered": true,
+      "error_metadata.frame_duration_ms": 3_100,
+      "error_metadata.paused_ms": 0,
+      "error_metadata.blocking_duration_ms": 3_050,
+      "error_metadata.position": "none",
+      "error_metadata.scripts": [
+        {
+          "error_metadata.scripts[0].invoker": "DIV#feed.onclick",
+          "error_metadata.scripts[0].invoker_type": "event-listener",
+          "error_metadata.scripts[0].source_url": "https://cdn.example.net/widget.js",
+          "error_metadata.scripts[0].source_function": "render",
+          "error_metadata.scripts[0].source_char_position": 5_120,
+          "error_metadata.scripts[0].duration_ms": 3_000,
+          "error_metadata.scripts[0].paused_ms": 0,
+          "error_metadata.scripts[0].forced_style_and_layout_ms": 12,
+        },
+      ],
+    });
+  });
+
   describe("shared wire fixtures", () => {
     // The request as the file holds it: without the random ids (their format is checked here
     // instead), what only the browser sends, and the stack trace, whose frames are the platform's.

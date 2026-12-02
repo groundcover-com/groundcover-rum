@@ -30,6 +30,7 @@ const {
   mockStartReplayRecording,
   mockStopReplayRecording,
   mockFlushPendingReplay,
+  mockFlushPendingHangs,
   mockRestartReplayForConfigChange,
 } = vi.hoisted(() => {
   const session: Record<string, ReturnType<typeof vi.fn> | ((nowMs?: number) => boolean)> = {
@@ -81,6 +82,7 @@ const {
     eventsPoolInstance: {
       initialize: vi.fn(),
       flush: vi.fn(),
+      holdingBatchFlush: vi.fn((add: () => void) => add()),
       flushSync: vi.fn().mockResolvedValue(undefined),
       destroy: vi.fn(),
     },
@@ -91,6 +93,7 @@ const {
     mockStartReplayRecording: vi.fn(),
     mockStopReplayRecording: vi.fn(),
     mockFlushPendingReplay: vi.fn(),
+    mockFlushPendingHangs: vi.fn(),
     mockRestartReplayForConfigChange: vi.fn(),
   };
 });
@@ -128,6 +131,7 @@ vi.mock("../events/instrumentation-manager", () => ({
       startReplayRecording: mockStartReplayRecording,
       stopReplayRecording: mockStopReplayRecording,
       flushPendingReplay: mockFlushPendingReplay,
+      flushPendingHangs: mockFlushPendingHangs,
       restartReplayForConfigChange: mockRestartReplayForConfigChange,
     };
   }),
@@ -929,6 +933,42 @@ describe("SessionManager", () => {
       expect(mockFlushPendingReplay.mock.invocationCallOrder[0]).toBeLessThan(
         eventsPoolInstance.flush.mock.invocationCallOrder[0]!
       );
+
+      manager.destroy();
+    });
+
+    it("sends hangs still waiting for their position with the flush", () => {
+      const manager = new SessionManager(validConfig);
+      // Drained while the pool holds its own batch-size sends, so they go in
+      // the lifecycle send below rather than an ordinary one the page cancels.
+      let holding = false;
+      eventsPoolInstance.holdingBatchFlush.mockImplementationOnce((add: () => void) => {
+        holding = true;
+        add();
+        holding = false;
+      });
+      mockFlushPendingHangs.mockImplementationOnce(() => expect(holding).toBe(true));
+      mockFlushPendingReplay.mockImplementationOnce(() => expect(holding).toBe(true));
+
+      dispatch("pagehide");
+
+      expect(mockFlushPendingHangs).toHaveBeenCalledTimes(1);
+      expect(mockFlushPendingHangs.mock.invocationCallOrder[0]).toBeLessThan(
+        eventsPoolInstance.flush.mock.invocationCallOrder[0]!
+      );
+
+      manager.destroy();
+    });
+
+    it("still flushes when sending pending hangs throws", () => {
+      const manager = new SessionManager(validConfig);
+      mockFlushPendingHangs.mockImplementationOnce(() => {
+        throw new Error("hang drain failed");
+      });
+
+      dispatch("visibilitychange");
+
+      expect(eventsPoolInstance.flush).toHaveBeenCalledWith({ lifecycle: true });
 
       manager.destroy();
     });

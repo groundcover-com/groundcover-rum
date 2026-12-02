@@ -1,0 +1,126 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isSdkRequestInit } from "../../common/sdk-request";
+import { lineStartsOf, positionAt, positionFromEntry, ScriptPositions } from "./script-positions";
+
+const textOf = (text: string) => ({ length: text.length, lineStarts: lineStartsOf(text) });
+
+describe("positionAt", () => {
+  it("counts lines and columns from 1, as V8 does", () => {
+    const text = textOf("abc\ndef\nghi");
+    expect(positionAt(text, 0)).toEqual({ lineno: 1, colno: 1 });
+    expect(positionAt(text, 2)).toEqual({ lineno: 1, colno: 3 });
+    expect(positionAt(text, 4)).toEqual({ lineno: 2, colno: 1 });
+    expect(positionAt(text, 10)).toEqual({ lineno: 3, colno: 3 });
+  });
+
+  it("counts CRLF text the same, the \\r ending its own line", () => {
+    const text = textOf("ab\r\ncd");
+    expect(positionAt(text, 4)).toEqual({ lineno: 2, colno: 1 });
+    expect(positionAt(text, 2)).toEqual({ lineno: 1, colno: 3 });
+  });
+
+  it("finds a position deep in a one-line bundle", () => {
+    const text = textOf(`${"x".repeat(61_203)}function f(){}`);
+    expect(positionAt(text, 61_203)).toEqual({ lineno: 1, colno: 61_204 });
+  });
+
+  it("has none past the end, or for a negative or fractional offset", () => {
+    const text = textOf("abc");
+    expect(positionAt(text, 3)).toBeNull();
+    expect(positionAt(text, -1)).toBeNull();
+    expect(positionAt(text, 1.5)).toBeNull();
+  });
+});
+
+describe("positionFromEntry", () => {
+  it("uses the line and column the browser gave", () => {
+    expect(positionFromEntry({ sourceLine: 12, sourceColumn: 7 })).toEqual({
+      lineno: 12,
+      colno: 7,
+      source: "source-line",
+    });
+    expect(positionFromEntry({ sourceLine: 12 })).toEqual({ lineno: 12, colno: 1, source: "source-line" });
+  });
+
+  it("has none when the browser gave only an offset", () => {
+    expect(positionFromEntry({ sourceCharPosition: 40 })).toBeNull();
+    expect(positionFromEntry({ sourceLine: 0 })).toBeNull();
+  });
+});
+
+describe("ScriptPositions", () => {
+  const savedFetch = globalThis.fetch;
+  let fetchStub: ReturnType<typeof vi.fn>;
+  let body: string;
+  let contentType: string;
+
+  beforeEach(() => {
+    window.location.href = "https://app.example.com/checkout?step=2#top";
+    body = "line one\nconst f = () => {};\n";
+    contentType = "application/javascript";
+    fetchStub = vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": contentType } }));
+    globalThis.fetch = fetchStub as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = savedFetch;
+  });
+
+  const script = (overrides: Record<string, unknown> = {}) => ({
+    sourceURL: "https://app.example.com/assets/index-3f9a.js",
+    sourceCharPosition: 15,
+    ...overrides,
+  });
+
+  it("reads a same-origin script and turns the offset into a line and column", async () => {
+    const positions = new ScriptPositions();
+    await expect(positions.lookup(script())).resolves.toEqual({ lineno: 2, colno: 7, source: "script-text" });
+    const [url, init] = fetchStub.mock.calls[0]!;
+    expect(url).toBe("https://app.example.com/assets/index-3f9a.js");
+    expect(init).toMatchObject({ cache: "force-cache", credentials: "same-origin" });
+    // Marked as the SDK's own, so the network listener neither reports nor traces it.
+    expect(isSdkRequestInit(init)).toBe(true);
+  });
+
+  it("reads each script once per page", async () => {
+    const positions = new ScriptPositions();
+    await positions.lookup(script());
+    await positions.lookup(script({ sourceCharPosition: 2 }));
+    await Promise.all([positions.lookup(script()), positions.lookup(script())]);
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't read a cross-origin script", async () => {
+    const positions = new ScriptPositions();
+    const crossOrigin = script({ sourceURL: "https://cdn.example.net/widget.js" });
+    expect(positions.canRead(crossOrigin)).toBe(false);
+    await expect(positions.lookup(crossOrigin)).resolves.toBeNull();
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("doesn't read the page itself, whose inline scripts count offsets from their own start", () => {
+    const positions = new ScriptPositions();
+    expect(positions.canRead(script({ sourceURL: "https://app.example.com/checkout?step=2" }))).toBe(false);
+  });
+
+  it("doesn't read without an offset", () => {
+    const positions = new ScriptPositions();
+    expect(positions.canRead(script({ sourceCharPosition: -1 }))).toBe(false);
+    expect(positions.canRead(script({ sourceCharPosition: undefined }))).toBe(false);
+    expect(positions.canRead(script({ sourceURL: "" }))).toBe(false);
+  });
+
+  it("has no position when the server answers with an HTML page", async () => {
+    contentType = "text/html; charset=utf-8";
+    await expect(new ScriptPositions().lookup(script())).resolves.toBeNull();
+  });
+
+  it("has no position when the read fails", async () => {
+    fetchStub.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await expect(new ScriptPositions().lookup(script())).resolves.toBeNull();
+  });
+
+  it("has no position past the end of the text", async () => {
+    await expect(new ScriptPositions().lookup(script({ sourceCharPosition: 10_000 }))).resolves.toBeNull();
+  });
+});

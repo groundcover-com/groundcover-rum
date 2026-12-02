@@ -1,0 +1,154 @@
+import { describe, expect, it } from "vitest";
+import { resolvePrivacy } from "@groundcover/rum-core/privacy/config";
+import { bucketDuration, hangAttributes, routeOf, safeInvoker, type HangReport } from "./hang-event";
+
+const MASKED = resolvePrivacy({});
+const ALLOW = resolvePrivacy({ privacy: { level: "allow" } } as never);
+
+const frameReport = (overrides: Partial<HangReport> = {}): HangReport => {
+  const heaviest = {
+    duration: 3_051,
+    invoker: "BUTTON#checkout.onclick",
+    invokerType: "event-listener",
+    sourceURL: "https://app.example.com/assets/index-3f9a.js",
+    sourceFunctionName: "applyFilters",
+    sourceCharPosition: 61_204,
+  };
+  return {
+    detector: "long-animation-frame",
+    startedAtMs: 1_764_671_234_123.4,
+    blockedMs: 3_140.2,
+    frameDurationMs: 3_140.2,
+    pausedMs: 0,
+    blockingDurationMs: 3_090,
+    scripts: [{ duration: 20, invoker: "Window.requestAnimationFrame", invokerType: "user-callback" }, heaviest],
+    heaviest,
+    ...overrides,
+  };
+};
+
+describe("bucketDuration", () => {
+  it("groups by whole seconds, with the ends open", () => {
+    expect(bucketDuration(250)).toBe("<1s");
+    expect(bucketDuration(2_000)).toBe("2s");
+    expect(bucketDuration(2_999)).toBe("2s");
+    expect(bucketDuration(29_999)).toBe("29s");
+    expect(bucketDuration(30_000)).toBe("30s+");
+  });
+});
+
+describe("routeOf", () => {
+  it("replaces every path segment that holds a digit", () => {
+    expect(routeOf({ pathname: "/orders/1234/items" })).toBe("/orders/#/items");
+    expect(routeOf({ pathname: "/u/3f9a2b-77c1" })).toBe("/u/#");
+    expect(routeOf({ pathname: "/checkout" })).toBe("/checkout");
+  });
+
+  it("uses a #/ route over the path, without its query", () => {
+    expect(routeOf({ pathname: "/", hash: "#/orders/12?tab=1" })).toBe("/orders/#");
+    expect(routeOf({ pathname: "/app", hash: "#section" })).toBe("/app");
+  });
+
+  it("falls back to / with no location", () => {
+    expect(routeOf(undefined)).toBe("/");
+  });
+});
+
+describe("safeInvoker", () => {
+  it("redacts sensitive query values in a URL inside the invoker", () => {
+    const invoker = "IMG[src=https://cdn.example.com/a.png?token=abc123&w=2].onload";
+    const safe = safeInvoker(invoker, MASKED);
+    expect(safe).not.toContain("abc123");
+    expect(safe).toContain("w=2");
+    expect(safe.startsWith("IMG[src=https://cdn.example.com/a.png?")).toBe(true);
+  });
+
+  it("leaves URLs as they are when privacy allows", () => {
+    const invoker = "IMG[src=https://cdn.example.com/a.png?token=abc123].onload";
+    expect(safeInvoker(invoker, ALLOW)).toBe(invoker);
+  });
+
+  it("drops the content of a data: URL", () => {
+    expect(safeInvoker("IMG[src=data:image/png;base64,iVBORw0KGgo].onload", ALLOW)).toBe("IMG[src=data:…].onload");
+  });
+
+  it("caps its length", () => {
+    expect(safeInvoker(`DIV#${"a".repeat(1_000)}.onclick`, MASKED).length).toBe(300);
+  });
+});
+
+describe("hangAttributes", () => {
+  it("shapes a long frame as an unhandled AppHang credited to its heaviest script", () => {
+    const attributes = hangAttributes(frameReport(), {
+      route: "/checkout",
+      privacy: MASKED,
+      position: { lineno: 3, colno: 18_342, source: "script-text" },
+    });
+    expect(attributes).toMatchObject({
+      error_type: "AppHang",
+      error_handled: false,
+      error_message: "Main thread blocked for 3140ms",
+      error_fingerprint: "AppHang:event-listener:/checkout:applyFilters",
+      error_stacktrace: [
+        {
+          filename: "https://app.example.com/assets/index-3f9a.js",
+          function: "applyFilters",
+          lineno: 3,
+          colno: 18_342,
+        },
+      ],
+      error_metadata: {
+        detector: "long-animation-frame",
+        hang_duration_ms: 3_140,
+        frame_duration_ms: 3_140,
+        paused_ms: 0,
+        blocking_duration_ms: 3_090,
+        hang_started_at: 1_764_671_234_123,
+        recovered: true,
+        position: "script-text",
+      },
+    });
+    const scripts = attributes.error_metadata!.scripts as Array<Record<string, unknown>>;
+    expect(scripts.map((script) => script.invoker)).toEqual(["BUTTON#checkout.onclick", "Window.requestAnimationFrame"]);
+    expect(scripts[0]).toMatchObject({ invoker_type: "event-listener", source_char_position: 61_204, duration_ms: 3_051 });
+  });
+
+  it("sends the frame without a position when there is none", () => {
+    const attributes = hangAttributes(frameReport(), { route: "/", privacy: MASKED, position: null });
+    expect(attributes.error_stacktrace).toEqual([
+      expect.objectContaining({ lineno: 0, colno: 0, function: "applyFilters" }),
+    ]);
+    expect(attributes.error_metadata!.position).toBe("none");
+  });
+
+  it("names an anonymous function as such", () => {
+    const report = frameReport();
+    report.heaviest = { ...report.heaviest!, sourceFunctionName: "" };
+    const attributes = hangAttributes(report, { route: "/", privacy: MASKED, position: null });
+    expect(attributes.error_fingerprint).toBe("AppHang:event-listener:/:anonymous");
+  });
+
+  it("groups a frame with no script by its duration: style, layout or paint took the time", () => {
+    const attributes = hangAttributes(frameReport({ scripts: [], heaviest: undefined }), {
+      route: "/feed",
+      privacy: MASKED,
+      position: null,
+    });
+    expect(attributes.error_fingerprint).toBe("AppHang:rendering:/feed:3s");
+    expect(attributes.error_stacktrace).toEqual([]);
+  });
+
+  it("shapes a timer-probe hang with no frames, grouped by route and duration", () => {
+    const attributes = hangAttributes(
+      { detector: "timer-gap", startedAtMs: 1_000, blockedMs: 2_400, precisionMs: 1_000 },
+      { route: "/feed", privacy: MASKED, position: null }
+    );
+    expect(attributes).toMatchObject({
+      error_type: "AppHang",
+      error_fingerprint: "AppHang:timer:/feed:2s",
+      error_stacktrace: [],
+      error_metadata: { detector: "timer-gap", precision_ms: 1_000, hang_duration_ms: 2_400 },
+    });
+    expect(attributes.error_metadata).not.toHaveProperty("scripts");
+  });
+});

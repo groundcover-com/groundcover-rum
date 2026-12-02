@@ -14,6 +14,7 @@ import { NavigationListener } from "./listeners/navigation-listener";
 import { PageLoadListener } from "./listeners/page-load-listener";
 import { PerformanceListener } from "./listeners/performance-listener";
 import { SessionReplayListener } from "./listeners/session-replay-listener";
+import { HangsListener } from "./listeners/hangs-listener";
 
 import { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import { UserPresenceMonitor } from "./user-presence-monitor";
@@ -108,6 +109,7 @@ export class InstrumentationManager {
   private performanceListener: PerformanceListener | null = null;
   private pageLoadListener: PageLoadListener | null = null;
   private sessionReplayListener: SessionReplayListener | null = null;
+  private hangsListener: HangsListener | null = null;
   // The app's intent for replay (set only by the public start/stop API). The
   // actual recording may be paused while desired — see syncReplayState().
   private replayDesired = false;
@@ -226,6 +228,14 @@ export class InstrumentationManager {
       this.performanceListener = new PerformanceListener(this.listenerDeps());
       this.performanceListener.initialize();
       actualEnabledEvents.push("performance");
+    }
+
+    if (shouldEnableAll || configuredEvents?.includes("hangs")) {
+      this.hangsListener = new HangsListener(this.listenerDeps(), {
+        sessionId: () => this.session.getSessionId(),
+      });
+      this.hangsListener.initialize();
+      actualEnabledEvents.push("hangs");
     }
 
     // we always initialize the navigation listener, even if it's not enabled, so we can track navigations manually
@@ -369,6 +379,12 @@ export class InstrumentationManager {
     this.sessionReplayListener?.flushPendingSync();
   }
 
+  // Hangs still waiting for their script position go out without it, with the
+  // send the page is about to make as it's hidden or left.
+  flushPendingHangs(): void {
+    this.hangsListener?.flushPending();
+  }
+
   // Reconcile actual recording state with desired state, given a presence
   // verdict from the caller. Restarting only on presence keeps an unattended
   // tab (background pollers, post-idle) from recording an empty screen.
@@ -441,6 +457,7 @@ export class InstrumentationManager {
       this.performanceListener?.destroy();
       this.pageLoadListener?.destroy();
       this.sessionReplayListener?.destroy();
+      this.hangsListener?.destroy();
       this.sessionReplayListener = null;
       this.pageVisibility.stop();
       // Teardown clears the desire too — a later start must be an explicit

@@ -24,6 +24,7 @@ import {
   matchesPropagationUrl,
 } from "@groundcover/rum-core/events/network/trace";
 import { formatWebBody } from "../../common/web-body";
+import { isSdkRequestInit } from "../../common/sdk-request";
 
 // Dev-server module requests (Vite/webpack HMR) are page plumbing, not app
 // traffic.
@@ -483,6 +484,11 @@ export class NetworkEventsListener extends BaseListener {
         // Retired (destroyed) but still reachable via a host delegation chain:
         // pass straight through — no tracing, no capture.
         if (!this.active) {
+          return originalFetch.apply(globalThis, args);
+        }
+        // The SDK's own read (a script's text, for a hang's position): not app
+        // traffic, so no event and no trace headers.
+        if (isSdkRequestInit(args[1])) {
           return originalFetch.apply(globalThis, args);
         }
 

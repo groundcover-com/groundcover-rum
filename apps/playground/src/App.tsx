@@ -634,6 +634,9 @@ function App({ title }: { title?: string }) {
           <Button id="hang-1s" onClick={() => blockMainThread(1_000)} variant="outline" size="sm">
             Block 1 s
           </Button>
+          <Button id="hang-2s" onClick={() => blockMainThread(2_000)} variant="outline" size="sm">
+            Block 2 s
+          </Button>
           <Button id="hang-3s" onClick={() => blockMainThread(3_000)} variant="outline" size="sm">
             Block 3 s
           </Button>

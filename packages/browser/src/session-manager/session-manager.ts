@@ -101,13 +101,23 @@ export class SessionManager {
     const core = this.core;
     if (!core) return;
     core.session.persistLastActivity();
-    // Replay frames still waiting for their own batch go in with this send.
-    // Guarded on its own: a replay failure must not cost the batch.
-    try {
-      core.instrumentation.flushPendingReplay();
-    } catch (error) {
-      handleError(error);
-    }
+    // What's still waiting goes in with this send: replay frames waiting for
+    // their own batch, and hangs waiting for their script position (without
+    // it). Held from a batch-size send of their own, which would be an
+    // ordinary request the page cancels as it's left. Each guarded on its own:
+    // one failing must not cost the other, or the batch.
+    core.pool.holdingBatchFlush(() => {
+      try {
+        core.instrumentation.flushPendingReplay();
+      } catch (error) {
+        handleError(error);
+      }
+      try {
+        core.instrumentation.flushPendingHangs();
+      } catch (error) {
+        handleError(error);
+      }
+    });
     core.pool.flush({ lifecycle: true });
   }
 

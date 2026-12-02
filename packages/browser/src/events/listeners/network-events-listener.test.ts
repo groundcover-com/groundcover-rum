@@ -4,6 +4,7 @@ import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
 import { DEFAULT_SDK_CONFIG_OPTIONS } from "@groundcover/rum-core/config/constants";
+import { sdkRequestInit } from "../../common/sdk-request";
 
 const createConfigMock = (
   tracePropagationUrls: string[] = [],
@@ -169,6 +170,35 @@ describe("NetworkEventsListener", () => {
       const [, init] = native.mock.calls[0] as [unknown, RequestInit];
       expect(new Headers(init.headers).get("traceparent")).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
       fresh.destroy();
+    });
+
+    it("passes the SDK's own read through: no event and no trace headers", async () => {
+      // A hang's position is found by reading the script's text; that read is
+      // the SDK's, not the app's traffic.
+      const native = vi.fn<(input: unknown, init?: RequestInit) => Promise<Response>>(() =>
+        Promise.resolve(new Response("console.log(1)", { status: 200 }))
+      );
+      const prev = globalThis.fetch;
+      globalThis.fetch = native as unknown as typeof fetch;
+      try {
+        vi.spyOn(configManager, "getConfig").mockReturnValue(createConfigMock(["*"]));
+        const addEvent = (listener as unknown as { eventsPool: { addEvent: ReturnType<typeof vi.fn> } })
+          .eventsPool.addEvent;
+        listener.initialize();
+
+        const init = sdkRequestInit({ cache: "force-cache" as RequestCache });
+        await globalThis.fetch("https://example.com/assets/index.js", init);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(native).toHaveBeenCalledTimes(1);
+        expect(native.mock.calls[0]![1]).toBe(init);
+        expect(new Headers(native.mock.calls[0]![1]!.headers).has("traceparent")).toBe(false);
+        expect(addEvent).not.toHaveBeenCalled();
+      } finally {
+        listener.destroy();
+        globalThis.fetch = prev;
+      }
     });
 
     it("does NOT clobber a host fetch wrapper layered on top of ours", () => {

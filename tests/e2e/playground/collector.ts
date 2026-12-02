@@ -25,6 +25,10 @@ export type ReceivedBatch = {
 
 export type Collector = {
   origin: string;
+  /** Every request, in arrival order (`OPTIONS /`, `POST /`, `GET /widget.js`). */
+  requests: string[];
+  /** Serve `source` as JavaScript at `path`, without CORS headers, as a third-party widget is. */
+  serveScript: (path: string, source: string) => void;
   /** Every batch answered 2xx, in arrival order. */
   batches: ReceivedBatch[];
   /** Every batch answered 5xx by `failNext`, in arrival order. */
@@ -37,8 +41,16 @@ export type Collector = {
 export async function startCollector(): Promise<Collector> {
   const batches: ReceivedBatch[] = [];
   const rejected: ReceivedBatch[] = [];
+  const requests: string[] = [];
+  const scripts = new Map<string, string>();
   let failures = 0;
   const server: Server = createServer((request, response) => {
+    requests.push(`${request.method} ${request.url}`);
+    const script = request.method === "GET" ? scripts.get(request.url ?? "") : undefined;
+    if (script !== undefined) {
+      response.writeHead(200, { "content-type": "text/javascript" }).end(script);
+      return;
+    }
     response.setHeader("Access-Control-Allow-Origin", "*");
     response.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
     response.setHeader("Access-Control-Allow-Headers", "content-type, content-encoding, apikey");
@@ -70,6 +82,10 @@ export async function startCollector(): Promise<Collector> {
   const { port } = server.address() as AddressInfo;
   return {
     origin: `http://127.0.0.1:${port}`,
+    requests,
+    serveScript: (path, source) => {
+      scripts.set(path, source);
+    },
     batches,
     rejected,
     failNext: (count = 1) => {
