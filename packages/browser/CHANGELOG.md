@@ -4,6 +4,26 @@ All notable changes to `@groundcover/browser` are documented here. This project 
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [2.4.0] — 2026-12-02
+
+Exceptions you don't want reported can be left out with `options.errors.ignore`; see Added. The
+same code as `2.4.0-rc.0`, now published under `latest`.
+
+### Added
+
+- **`options.errors.ignore` leaves out exceptions you don't want reported.** Pass strings and
+  regular expressions: an exception is not sent when a string is part of its message
+  (case-sensitive) or a regular expression matches it. Each pattern is tried against the message as
+  thrown, against `"<type>: <message>"` (so `/^AbortError:/` leaves out every `AbortError`), and
+  against the message as groundcover shows it after masking, so a message copied from groundcover
+  works. It applies to uncaught errors, unhandled rejections and `captureException`; error-level
+  logs are not affected. An exception left out never reaches `beforeSend`, and doesn't make a visit
+  nobody interacted with go out. It can be changed at runtime with `updateConfig`.
+
+## [2.4.0-rc.0] — 2026-12-01
+
+Release candidate for `2.4.0`, published under the `rc` tag. Its changes are listed under `2.4.0`.
+
 ## [2.3.2] — 2026-11-30
 
 Errors that Safari and every browser on iOS hide as "Script error." are now reported; see Fixed. The
