@@ -1,6 +1,6 @@
 {
   "name": "@groundcover/browser",
-  "version": "2.4.0",
+  "version": "2.5.0-rc.0",
   "description": "groundcover Real User Monitoring (RUM) SDK for the browser \u2014 performance, errors, logs, distributed tracing and session replay",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -83,7 +83,7 @@
   "size-limit": [
     {
       "path": "dist/index.js",
-      "limit": "100 kB"
+      "limit": "104 kB"
     },
     {
       "path": "dist/index.mjs",

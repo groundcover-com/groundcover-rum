@@ -27,6 +27,7 @@ for the full product guide.
 - [HTTP client integration](#http-client-integration)
 - [Privacy & data masking](#privacy--data-masking)
 - [Session replay](#session-replay)
+- [Hangs and page crashes](#hangs-and-page-crashes)
 - [Architecture](#architecture)
 - [Web Worker offloading](#web-worker-offloading)
 - [Session lifecycle](#session-lifecycle)
@@ -129,8 +130,9 @@ groundcover.init({
 |---|---|---|---|
 | `debug` | `boolean` | `false` | Verbose SDK console logging. |
 | `sessionSampleRate` | `number` | `1` | Fraction of sessions captured (0–1). |
-| `enabledEvents` | `Array<…>` | `[]` | Instrumentations to enable. **Empty = all.** Members: `dom`, `network`, `exceptions`, `logs`, `pageload`, `navigation`, `performance`, `replay`. Note: `replay` still requires an explicit [`startReplayRecording()`](#session-replay) call — it never auto-starts. |
+| `enabledEvents` | `Array<…>` | `[]` | Instrumentations to enable. **Empty = all.** Members: `dom`, `network`, `exceptions`, `logs`, `pageload`, `navigation`, `performance`, `replay`, `hangs`, `crashes`. A list you pass turns on only what it names, so add `hangs` and `crashes` to keep them (from `2.5.0`). Note: `replay` still requires an explicit [`startReplayRecording()`](#session-replay) call — it never auto-starts. |
 | `excludedUrls` | `Array<string \| RegExp>` | — | Network requests matching these are not captured. `data:` and `blob:` URLs are never captured: they are read from memory, not the network. |
+| `hangThresholdMs` | `number` | `2000` | From `2.5.0`. How long the main thread must be blocked before an `AppHang` is sent, in ms (250–60000; anything else falls back to 2000 with a warning). Values under 1000 act as 1000 in Safari and Firefox. See [Hangs](#hangs-apphang). |
 | `sessionMaxDuration` | `number` | `4h` | Target max session length in ms (1 min – 8 h). See [session lifecycle](#session-lifecycle). |
 | `beforeSend` | `(event) => boolean` | — | Drop gate — return `false` to discard an event. Runs after redaction/enrichment; see [event lifecycle](#architecture). |
 | `enrichEvent` | `(event) => event` | — | Mutate/replace an event before batching. Runs right after `beforeSend`; see [event lifecycle](#architecture). |
@@ -494,6 +496,99 @@ groundcover.stopReplayRecording();
 
 ---
 
+## Hangs and page crashes
+
+From `2.5.0`. The SDK sends two kinds of `exception` without any code from you: `AppHang`, when
+the main thread was blocked long enough that the page stopped responding, and `PageCrash`, when a
+page died while the user was looking at it. These are the error types the React Native SDK sends,
+so they land in the same views and group by the same rules. Both are on by default; if you pass an
+explicit `enabledEvents` list, add `"hangs"` and `"crashes"` to it. `options.errors.ignore`,
+`beforeSend` and `enrichEvent` apply to both.
+
+### Hangs (`AppHang`)
+
+A hang is sent once the main thread is free again, with the message
+`Main thread blocked for <n>ms` and `error_metadata.hang_duration_ms`.
+
+- **Chrome and Edge** report hangs through
+  [Long Animation Frames](https://developer.mozilla.org/docs/Web/API/PerformanceLongAnimationFrameTiming):
+  each frame whose code kept the thread busy for at least `hangThresholdMs` is one hang. It's
+  credited to the script that ran longest, which becomes the event's one stack frame (file,
+  function, line and column, so your source maps resolve it), and `error_metadata.scripts` lists
+  the frame's five longest scripts with what started each, such as `BUTTON#pay.onclick`. URLs in
+  those are redacted as the page URL is. When the browser gives only an offset into the script, the
+  SDK reads the script's text to find the line: only scripts from the page's own origin, usually
+  from the HTTP cache, at most once per script, and never reported as a `network` event.
+- **Safari and Firefox** have no Long Animation Frames, so a timer that should run every second
+  measures how late it runs. The event is the same, with no stack frame and
+  `error_metadata.precision_ms: 1000`; `hangThresholdMs` values under 1000 act as 1000 there.
+- **Not hangs:** time spent in `alert()`, `confirm()`, `prompt()` and `print()`, and anything
+  while the page is hidden or frozen.
+- **Grouping:** by the credited script's function and the route, with every path segment that
+  holds a digit replaced (`/orders/#` for `/orders/1234`). A hang with no script is grouped by the
+  route and its duration in whole seconds (`<1s`, `3s`, … `30s+`).
+- **At most 10 per session** in a tab, so a page that hangs on every click doesn't flood the
+  session.
+
+In Chrome and Edge the SDK no longer wraps your callbacks to report errors hidden as
+`"Script error."` (see [below](#errors-hidden-as-script-error)): Long Animation Frames credit the
+function the browser called, which would then be the SDK's wrapper instead of your code. Those
+browsers show such errors in full when the script is loaded with `crossorigin`, so nothing is lost.
+
+### Page crashes (`PageCrash`)
+
+A page that dies can't report itself: its process crashed or ran out of memory, or the user closed
+a tab that had stopped responding. So, while it's open, each page keeps a small record of itself in
+`localStorage` and holds a [Web Lock](https://developer.mozilla.org/docs/Web/API/Web_Locks_API)
+named after it, and deletes the record when it leaves. The next page of the same app to load, in
+that tab or another, finds a record whose lock nobody holds and sends it as a `PageCrash`
+(`error_metadata.fatal: true`), under the dead page's session and view, timed at the last moment
+that page was seen.
+
+- **What it says:** `error_metadata.found_by` is `same-tab` when the tab loaded the app again after
+  the death, such as on a reload, and `later-visit` otherwise.
+  `error_metadata.last_action` is the last click or other DOM action the page recorded; the record
+  is written at most every 5 seconds, so the last few seconds can be missing.
+  `error_metadata.crash_report_id` is the dead page's id.
+- **Not crashes:** a page the user left, reloaded or closed; a page that was hidden when it died,
+  such as a background tab the browser discarded; a page restored from the back/forward cache; and a
+  page that's still open or hung, which still holds its lock (its hang arrives as an `AppHang` if it
+  recovers).
+- **Sent once:** the lock decides which page sends a record, even when several load at the same
+  moment. A record the collector refuses is kept and sent again, with the same
+  `crash_report_id`, by a later load.
+- **Sampling:** a page reports a dead page even when its own session isn't sampled, because the dead
+  page's was. With `sessionSampleRate: 0`, records are deleted unsent. Only sampled pages record
+  themselves.
+- **Where it runs:** in the top frame only, in browsers with Web Locks and `localStorage` (Chrome,
+  Edge, Firefox, Safari 15.4 and later). A prerendered page starts only once it's shown.
+- **Limits:** a crash is found only when the user loads the app again in that browser. A hung page
+  that's closed is not always a crash: Firefox stops its script and then lets it leave normally, and
+  Safari can keep a closed page's script, and its lock, running for a while, so its crash is found
+  only by a load after that.
+
+#### What's stored in the browser
+
+Each page's record is under `gc_rum_page:<appId>:<pageId>` in `localStorage`. It holds the
+session's attributes (with the user's `id` only, no other user fields), the current view (path,
+URL and title, as events send them), the last action's type and selector, and timestamps. It's
+deleted when the page leaves or is reported, or after 7 days unsent, and clearing the user with
+`updateConfig({ user: null })` deletes every record of the app. The tab's latest page id is kept
+under `gc_rum_tab_page:<appId>` in `sessionStorage`, and the hang count under
+`gc_rum_hang_count`.
+
+### Slow interactions (INP)
+
+From `2.5.0`, the `INP` performance metric says what made the interaction slow, in
+`performance_metric_attribution`: the element (`interaction_target`, a CSS selector of up to 200
+characters), the kind of input (`interaction_type`: `pointer` or `keyboard`), where the time went
+(`input_delay_ms`, `processing_duration_ms`, `presentation_delay_ms`), the page's `load_state`,
+and, in Chrome and Edge, the three scripts that ran longest (`scripts`, with the same fields and
+redaction as a hang's). The other metrics are unchanged. INP is measured when the browser is next
+idle after the interaction, so a page hidden before then sends no INP for it.
+
+---
+
 ## Architecture
 
 Every captured event flows through one pipeline from instrumentation to intake. The two public
@@ -503,7 +598,7 @@ event.
 
 ```mermaid
 flowchart TD
-    L["Listeners (events/listeners)<br/>dom · network · errors · logs<br/>navigation · pageload · performance · replay"]
+    L["Listeners (events/listeners)<br/>dom · network · errors · logs · hangs<br/>navigation · pageload · performance · replay"]
     R["Privacy redaction<br/>(getPrivacy) — bodies, headers,<br/>query params, logs, errors"]
     IG{"exception matches<br/>errors.ignore?"}
     EI["Internal enrichment<br/>id · span/trace ids · timestamps · location"]
@@ -539,6 +634,9 @@ Supporting pieces:
   listener; runtime `updateConfig` invalidates the privacy memo.
 - **`session-manager`** owns the session lifecycle — see [below](#session-lifecycle).
 - **`worker`** offloads replay packing + gzip off the main thread.
+- **`crash`** keeps each page's record and sends a dead page's `PageCrash` in its own batch, under
+  its own session, through the same `errors.ignore`, `beforeSend` and `enrichEvent`; see
+  [Page crashes](#page-crashes-pagecrash).
 
 > Note: `beforeSend`/`enrichEvent` do **not** see explicitly-sent `sendCustomEvent` payloads pre-redacted —
 > those are deliberately-provided and are not auto-redacted; scrub them yourself or via `enrichEvent`.
@@ -655,6 +753,9 @@ If you need to explicitly rebind the shared SDK to another session, use `setSess
 - **Scope what you capture** — drop noisy endpoints with `excludedUrls`, and disable unused
   instrumentations via `enabledEvents`.
 - **Lazy session rotation** — no background timers; rotation work happens only on real activity.
+- **Hangs and crashes** — in Chrome and Edge, hangs come from a `PerformanceObserver`; in Safari
+  and Firefox, from a 1-second timer that runs only while the page is visible. Each page writes its
+  crash record to `localStorage` at most every 5 seconds, and at once when it's hidden or shown.
 - **Bundle size** — ships ESM + CJS with built-in types; the published bundle is size-budgeted in
   CI.
 
@@ -729,7 +830,8 @@ reported stack starts inside the SDK.
 
 ### Errors hidden as "Script error."
 
-From `2.3.2`. Browsers hide the details of an error that comes from a script served from another
+From `2.3.2`; from `2.5.0`, only in browsers without Long Animation Frames (Safari, Firefox), see
+[Hangs](#hangs-apphang). Browsers hide the details of an error that comes from a script served from another
 origin: the page's `error` event carries only `"Script error."`, with no error, file or stack, so the
 SDK has nothing to report. Chrome and Firefox show the error in full when the script is loaded with
 `crossorigin="anonymous"` and served with CORS headers. Safari, and every browser on iOS, still hides
