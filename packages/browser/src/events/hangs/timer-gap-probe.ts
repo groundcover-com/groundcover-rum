@@ -5,15 +5,13 @@
 // tick is measured up to a full interval short, so the probe can't see a block
 // under 1 s at all (`PROBE_PRECISION_MS`).
 //
-// A late tick isn't always a hang. These are left out:
-// - A hidden page: the probe stops on `visibilitychange` to hidden and on
-//   `freeze` (and `pagehide`, for the back/forward cache), where browsers
-//   throttle or stop timers, and starts again when the page shows. A tick that
-//   crossed a hidden period is dropped.
-// - A dialog: `alert()` and the like stop the thread while the user reads, so a
-//   tick that overlaps one is dropped.
-// - A sleeping machine or a clock change: `performance.now()` and `Date.now()`
-//   drift apart across the tick, so it's dropped.
+// The probe runs only while the page is visible: it stops when the page is
+// hidden or left (browsers throttle or stop timers then, and freeze only hidden
+// pages) and starts again when it's shown, dropping the tick it had pending. A
+// tick across a sleeping machine or a clock change is dropped too, where
+// `performance.now()` and `Date.now()` drift apart. What's left is the
+// listener's to judge (dialogs, the threshold, hidden time): see
+// hangs-listener.ts.
 //
 // It runs in the top frame only (browsers throttle timers in frames, more so
 // out of view), and only after load: a page still loading is busy by design,
@@ -37,12 +35,8 @@ export interface TimerGap {
 }
 
 export interface TimerGapProbeOptions {
-  /** Called for each late tick that wasn't left out, however late. */
+  /** Called for each tick at least `PROBE_PRECISION_MS` late that wasn't left out. */
   onGap: (gap: TimerGap) => void;
-  /** How long a dialog held the page from `start` to `end` (performance.now() ms). */
-  dialogMs: (start: number, end: number) => number;
-  /** Whether the page was hidden at any time from `start` to `end`. */
-  wasHidden: (start: number, end: number) => boolean;
   /** For tests. */
   clock?: { perf: () => number; wall: () => number };
 }
@@ -60,7 +54,6 @@ export class TimerGapProbe {
   private scheduledPerf = 0;
   private scheduledWall = 0;
   private started = false;
-  private frozen = false;
 
   constructor(options: TimerGapProbeOptions) {
     this.options = options;
@@ -87,8 +80,6 @@ export class TimerGapProbe {
     if (this.started) return;
     this.started = true;
     document.addEventListener("visibilitychange", this.onLifecycle);
-    document.addEventListener("freeze", this.onFreeze);
-    document.addEventListener("resume", this.onResume);
     window.addEventListener("pagehide", this.onLifecycle);
     window.addEventListener("pageshow", this.onLifecycle);
     if (document.readyState === "complete") this.schedule();
@@ -100,19 +91,13 @@ export class TimerGapProbe {
     this.started = false;
     this.cancel();
     document.removeEventListener("visibilitychange", this.onLifecycle);
-    document.removeEventListener("freeze", this.onFreeze);
-    document.removeEventListener("resume", this.onResume);
     window.removeEventListener("pagehide", this.onLifecycle);
     window.removeEventListener("pageshow", this.onLifecycle);
     window.removeEventListener("load", this.onLoad);
   }
 
-  private visible(): boolean {
-    return document.visibilityState !== "hidden" && !this.frozen;
-  }
-
   private schedule(): void {
-    if (!this.started || this.timer !== null || !this.visible()) return;
+    if (!this.started || this.timer !== null || document.visibilityState === "hidden") return;
     this.scheduledPerf = this.clock.perf();
     this.scheduledWall = this.clock.wall();
     this.timer = setTimeout(this.tick, PROBE_INTERVAL_MS);
@@ -129,14 +114,12 @@ export class TimerGapProbe {
       const ranAt = this.clock.perf();
       const elapsed = ranAt - this.scheduledPerf;
       const wallElapsed = this.clock.wall() - this.scheduledWall;
-      const scheduledAt = this.scheduledPerf;
+      const dueAt = this.scheduledPerf + PROBE_INTERVAL_MS;
       this.schedule();
       const lateMs = elapsed - PROBE_INTERVAL_MS;
       if (lateMs < PROBE_PRECISION_MS) return;
       if (Math.abs(wallElapsed - elapsed) > MAX_CLOCK_DRIFT_MS) return;
-      if (!this.visible() || this.options.wasHidden(scheduledAt, ranAt)) return;
-      if (this.options.dialogMs(scheduledAt, ranAt) > 0) return;
-      this.options.onGap({ dueAtMs: scheduledAt + PROBE_INTERVAL_MS, ranAtMs: ranAt, lateMs });
+      this.options.onGap({ dueAtMs: dueAt, ranAtMs: ranAt, lateMs });
     } catch {
       // A broken clock or callback costs this tick, not the chain.
       this.schedule();
@@ -153,15 +136,5 @@ export class TimerGapProbe {
   private onLifecycle = (): void => {
     this.cancel();
     if (document.readyState === "complete") this.schedule();
-  };
-
-  private onFreeze = (): void => {
-    this.frozen = true;
-    this.cancel();
-  };
-
-  private onResume = (): void => {
-    this.frozen = false;
-    this.onLifecycle();
   };
 }

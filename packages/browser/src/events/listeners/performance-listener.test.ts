@@ -7,18 +7,14 @@ import type { BaseEvent } from "@groundcover/rum-core/events/types";
 // The callbacks the listener hands web-vitals, so a test reports a metric as
 // web-vitals would.
 const reporters = vi.hoisted(() => ({} as Record<string, (metric: unknown) => void>));
-vi.mock("web-vitals/attribution", () => {
-  const register = (name: string) => (callback: (metric: unknown) => void) => {
-    reporters[name] = callback;
-  };
-  return {
-    onCLS: register("CLS"),
-    onLCP: register("LCP"),
-    onFCP: register("FCP"),
-    onTTFB: register("TTFB"),
-    onINP: register("INP"),
-  };
+const register = vi.hoisted(() => (name: string) => (callback: (metric: unknown) => void) => {
+  reporters[name] = callback;
 });
+vi.mock("web-vitals/onCLS.js", () => ({ onCLS: register("CLS") }));
+vi.mock("web-vitals/onLCP.js", () => ({ onLCP: register("LCP") }));
+vi.mock("web-vitals/onFCP.js", () => ({ onFCP: register("FCP") }));
+vi.mock("web-vitals/onTTFB.js", () => ({ onTTFB: register("TTFB") }));
+vi.mock("web-vitals/attribution/onINP.js", () => ({ onINP: register("INP") }));
 
 import { PerformanceListener } from "./performance-listener";
 

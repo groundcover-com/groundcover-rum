@@ -1,6 +1,13 @@
-// The attribution build: the same metrics and values, plus what caused each.
-// The SDK sends INP's (see inp-attribution.ts).
-import { onCLS, onLCP, onFCP, onTTFB, onINP, type MetricWithAttribution } from "web-vitals/attribution";
+// web-vitals is bundled into dist/, one module per metric, so only what the SDK
+// uses ships and no resolver has to find web-vitals' own entry points. INP comes
+// from the attribution build: the same value, plus what caused it (see
+// inp-attribution.ts).
+import { onCLS } from "web-vitals/onCLS.js";
+import { onFCP } from "web-vitals/onFCP.js";
+import { onLCP } from "web-vitals/onLCP.js";
+import { onTTFB } from "web-vitals/onTTFB.js";
+import { onINP } from "web-vitals/attribution/onINP.js";
+import type { Metric, INPMetricWithAttribution } from "web-vitals";
 import { BaseListener } from "@groundcover/rum-core/events/listeners/base-listener";
 import { PerformanceEventAttributes } from "@groundcover/rum-core/events/types";
 import { BaseEvent } from "@groundcover/rum-core/events/types";
@@ -19,7 +26,7 @@ export class PerformanceListener extends BaseListener {
   destroy() {
   }
 
-  handleEvent = (metric: MetricWithAttribution) => {
+  handleEvent = (metric: Metric | INPMetricWithAttribution) => {
     try {
       const fullEvent = this.buildEvent(metric);
       this.queueEvent(fullEvent);
@@ -28,14 +35,14 @@ export class PerformanceListener extends BaseListener {
     }
   };
 
-  buildEvent(metric: MetricWithAttribution) {
+  buildEvent(metric: Metric | INPMetricWithAttribution) {
     const event: PerformanceEventAttributes = {
       performance_metric_name: metric.name,
       performance_metric_value: metric.value,
       performance_metric_id: metric.id,
       performance_metric_navigation_type: metric.navigationType || "",
     };
-    if (metric.name === "INP") {
+    if (metric.name === "INP" && "attribution" in metric) {
       try {
         event.performance_metric_attribution = inpAttribution(metric.attribution, this.config.getPrivacy());
       } catch (error) {

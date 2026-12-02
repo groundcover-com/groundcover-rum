@@ -22,8 +22,6 @@ describe("TimerGapProbe", () => {
   const startProbe = (overrides: Partial<TimerGapProbeOptions> = {}) => {
     probe = new TimerGapProbe({
       onGap: (gap) => gaps.push(gap),
-      dialogMs: () => 0,
-      wasHidden: () => false,
       clock,
       ...overrides,
     });
@@ -97,17 +95,6 @@ describe("TimerGapProbe", () => {
     expect(gaps.map((gap) => gap.lateMs)).toEqual([2_000]);
   });
 
-  it("stops while the page is frozen, and starts again when it resumes", () => {
-    startProbe();
-    document.dispatchEvent(new Event("freeze"));
-    tick(30_000);
-    expect(vi.getTimerCount()).toBe(0);
-    document.dispatchEvent(new Event("resume"));
-    tick(1_000);
-    expect(gaps).toEqual([]);
-    expect(vi.getTimerCount()).toBe(1);
-  });
-
   it("starts over when the page comes back from the back/forward cache", () => {
     startProbe();
     window.dispatchEvent(new Event("pagehide"));
@@ -115,20 +102,6 @@ describe("TimerGapProbe", () => {
     wall += 120_000;
     window.dispatchEvent(new Event("pageshow"));
     tick(1_000);
-    expect(gaps).toEqual([]);
-  });
-
-  it("drops a tick that overlapped a dialog", () => {
-    const dialogMs = vi.fn(() => 2_800);
-    startProbe({ dialogMs });
-    tick(4_000);
-    expect(dialogMs).toHaveBeenCalledWith(5_000, 9_000);
-    expect(gaps).toEqual([]);
-  });
-
-  it("drops a tick that crossed a hidden period", () => {
-    startProbe({ wasHidden: () => true });
-    tick(4_000);
     expect(gaps).toEqual([]);
   });
 
@@ -163,13 +136,18 @@ describe("TimerGapProbe", () => {
     expect(vi.getTimerCount()).toBe(1);
   });
 
-  it("stops for good on stop()", () => {
+  it("stops on stop(), even when the page shows again, and starts over on start()", () => {
     startProbe();
     probe.stop();
     expect(vi.getTimerCount()).toBe(0);
     show();
     tick(4_000);
     expect(gaps).toEqual([]);
+
+    probe.start();
+    tick(1_000);
+    tick(4_000);
+    expect(gaps.map((gap) => gap.lateMs)).toEqual([3_000]);
   });
 
   it("runs in a top-level window", () => {

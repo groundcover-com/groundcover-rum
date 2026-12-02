@@ -508,7 +508,8 @@ explicit `enabledEvents` list, add `"hangs"` and `"crashes"` to it. `options.err
 ### Hangs (`AppHang`)
 
 A hang is sent once the main thread is free again, with the message
-`Main thread blocked for <n>ms` and `error_metadata.hang_duration_ms`.
+`Main thread blocked for <n>ms` and `error_metadata.hang_duration_ms`. Its timestamp is when the
+block started, by the wall clock, so it's right even after the computer slept.
 
 - **Chrome and Edge** report hangs through
   [Long Animation Frames](https://developer.mozilla.org/docs/Web/API/PerformanceLongAnimationFrameTiming):
@@ -517,23 +518,34 @@ A hang is sent once the main thread is free again, with the message
   function, line and column, so your source maps resolve it), and `error_metadata.scripts` lists
   the frame's five longest scripts with what started each, such as `BUTTON#pay.onclick`. URLs in
   those are redacted as the page URL is. When the browser gives only an offset into the script, the
-  SDK reads the script's text to find the line: only scripts from the page's own origin, usually
-  from the HTTP cache, at most once per script, and never reported as a `network` event.
+  SDK reads the script's text, up to that offset, to find the line: only a script the page loaded
+  as one (a `<script src>`, a module import) from its own origin, never the page itself or a URL
+  your code fetched; usually from the HTTP cache, at most once per script, and never reported as a
+  `network` event. A Content-Security-Policy whose `connect-src` leaves out the page's own origin
+  blocks the read (and reports it, if the policy reports violations); after one read fails, the SDK
+  reads no more on that page, and the hang is sent without a line.
 - **Safari and Firefox** have no Long Animation Frames, so a timer that should run every second
   measures how late it runs. The event is the same, with no stack frame and
-  `error_metadata.precision_ms: 1000`; `hangThresholdMs` values under 1000 act as 1000 there.
-- **Not hangs:** time spent in `alert()`, `confirm()`, `prompt()` and `print()`, and anything
-  while the page is hidden or frozen.
-- **Grouping:** by the credited script's function and the route, with every path segment that
-  holds a digit replaced (`/orders/#` for `/orders/1234`). A hang with no script is grouped by the
-  route and its duration in whole seconds (`<1s`, `3s`, … `30s+`).
+  `error_metadata.precision_ms: 1000`; `hangThresholdMs` values under 1000 act as 1000 there. The
+  timer runs only while the page is visible and the user is active, and stops once the session's
+  hangs are used up.
+- **Not hangs:** time spent in `alert()`, `confirm()`, `prompt()` and `print()`, or with the
+  browser's "Leave site?" prompt open; anything while the page is hidden or frozen, or while the
+  computer sleeps; and any block longer than 2 minutes, which is the browser or the computer
+  pausing the page rather than the page's own code.
+- **Grouping:** by what started the credited script (its `invoker_type`, such as
+  `event-listener`), its function and the route, with every path segment that holds a digit
+  replaced (`/orders/#` for `/orders/1234`). A hang with no script is grouped by the route and its
+  duration in whole seconds (`<1s`, `3s`, … `30s+`).
 - **At most 10 per session** in a tab, so a page that hangs on every click doesn't flood the
   session.
 
-In Chrome and Edge the SDK no longer wraps your callbacks to report errors hidden as
-`"Script error."` (see [below](#errors-hidden-as-script-error)): Long Animation Frames credit the
-function the browser called, which would then be the SDK's wrapper instead of your code. Those
-browsers show such errors in full when the script is loaded with `crossorigin`, so nothing is lost.
+In Chrome and Edge, while `hangs` or `performance` is on, the SDK doesn't wrap your callbacks to
+report errors hidden as `"Script error."` (see [below](#errors-hidden-as-script-error)): Long
+Animation Frames credit the function the browser called, which would then be the SDK's wrapper
+instead of your code. The cost: there, an error thrown inside a third-party script loaded without
+`crossorigin` is lost even when your own timer or listener called into it. With an `enabledEvents`
+list that leaves out both `hangs` and `performance`, your callbacks are wrapped as before.
 
 ### Page crashes (`PageCrash`)
 
@@ -565,7 +577,10 @@ that page was seen.
 - **Limits:** a crash is found only when the user loads the app again in that browser. A hung page
   that's closed is not always a crash: Firefox stops its script and then lets it leave normally, and
   Safari can keep a closed page's script, and its lock, running for a while, so its crash is found
-  only by a load after that.
+  only by a load after that. A page that was visible when the whole browser stopped without closing
+  its pages (the computer shut down or lost power, or the browser was force-quit or killed) is also
+  sent as a `PageCrash`, since to the next load it looks the same as a page that died; Windows
+  shutting down with the browser open is the most common case.
 
 #### What's stored in the browser
 
@@ -574,8 +589,8 @@ session's attributes (with the user's `id` only, no other user fields), the curr
 URL and title, as events send them), the last action's type and selector, and timestamps. It's
 deleted when the page leaves or is reported, or after 7 days unsent, and clearing the user with
 `updateConfig({ user: null })` deletes every record of the app. The tab's latest page id is kept
-under `gc_rum_tab_page:<appId>` in `sessionStorage`, and the hang count under
-`gc_rum_hang_count`.
+under `gc_rum_tab_page:<appId>` in `sessionStorage`, and how many hangs the session has sent under
+`gcAllowances`, next to the session's other keys.
 
 ### Slow interactions (INP)
 
@@ -583,8 +598,8 @@ From `2.5.0`, the `INP` performance metric says what made the interaction slow, 
 `performance_metric_attribution`: the element (`interaction_target`, a CSS selector of up to 200
 characters), the kind of input (`interaction_type`: `pointer` or `keyboard`), where the time went
 (`input_delay_ms`, `processing_duration_ms`, `presentation_delay_ms`), the page's `load_state`,
-and, in Chrome and Edge, the three scripts that ran longest (`scripts`, with the same fields and
-redaction as a hang's). The other metrics are unchanged. INP is measured when the browser is next
+and, in Chrome and Edge, the three scripts that ran longest across the interaction's frames
+(`scripts`, with the same fields and redaction as a hang's `error_metadata.scripts`). The other metrics are unchanged. INP is measured when the browser is next
 idle after the interaction, so a page hidden before then sends no INP for it.
 
 ---
@@ -754,8 +769,11 @@ If you need to explicitly rebind the shared SDK to another session, use `setSess
   instrumentations via `enabledEvents`.
 - **Lazy session rotation** — no background timers; rotation work happens only on real activity.
 - **Hangs and crashes** — in Chrome and Edge, hangs come from a `PerformanceObserver`; in Safari
-  and Firefox, from a 1-second timer that runs only while the page is visible. Each page writes its
-  crash record to `localStorage` at most every 5 seconds, and at once when it's hidden or shown.
+  and Firefox, from a 1-second timer that runs only while the page is visible and the user is
+  active, until the session's hangs are used up. Each page writes its crash record to
+  `localStorage` at most every 5 seconds, never inside the interaction that changed it, and at once
+  when it's hidden or shown. A new page looks for dead pages' records once the browser is idle
+  after `init()`, not during it.
 - **Bundle size** — ships ESM + CJS with built-in types; the published bundle is size-budgeted in
   CI.
 
@@ -854,7 +872,9 @@ and an error is never sent twice. This is part of the `exceptions` listener.
   `//# sourceURL`. An error your code triggers by calling into such a script is reported, except
   when your frames are missing from its stack, as before `2.3.2`: when the script's own frames fill
   the stack the browser keeps (Chrome keeps 10), or on Safari, which leaves out the frame of a
-  callback that ends by returning the call, such as `() => widget.open()`.
+  callback that ends by returning the call, such as `() => widget.open()`. In Chrome and Edge it
+  isn't reported while `hangs` or `performance` is on, because the SDK doesn't wrap your callbacks
+  there (see [Hangs](#hangs-apphang)).
 - **Load your own scripts with `crossorigin`.** The SDK can't tell your scripts from a third party's,
   so if your bundles come from another origin, such as a CDN or a `static.` subdomain, without
   `crossorigin`, their errors are left out the same way, in every browser. Add

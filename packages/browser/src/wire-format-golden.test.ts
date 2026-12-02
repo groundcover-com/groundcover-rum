@@ -657,6 +657,11 @@ describe("wire-format golden contract", () => {
     initSDK();
     simulatePresence();
 
+    // The frame is handled at 5 s on the performance clock: it started 4 s
+    // before now on the wall clock.
+    const wallNow = Date.now();
+    const perfSpy = vi.spyOn(performance, "now").mockReturnValue(5_000);
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(wallNow);
     deliver!([
       {
         startTime: 1_000,
@@ -677,10 +682,12 @@ describe("wire-format golden contract", () => {
         ],
       },
     ]);
+    perfSpy.mockRestore();
+    nowSpy.mockRestore();
     await drainAsyncSends();
 
     const hang = allSentEvents(fetchMock).find((event) => event.attributes?.error_type === "AppHang");
-    const startedAt = performance.timeOrigin + 1_000;
+    const startedAt = wallNow - 4_000;
     expect(hang).toBeDefined();
     expect(hang!.type).toBe("exception");
     expect(hang!.timestamp).toBe(msToNs(startedAt));

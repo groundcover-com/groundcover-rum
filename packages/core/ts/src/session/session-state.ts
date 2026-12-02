@@ -7,6 +7,12 @@ import {
 import { nsToMs } from "../common/global";
 import { SafeStorage } from "../common/storage";
 
+// How much of each per-session allowance the session has used, e.g.
+// `{"sessionId":"…","used":{"hangs":3}}`.
+const ALLOWANCES_KEY = "gcAllowances";
+
+type Allowances = { sessionId: string; used: Record<string, number> };
+
 export interface SessionStateDeps {
   storage: SafeStorage;
   // Session cap from live config; undefined → the documented default. Injected
@@ -25,6 +31,8 @@ export class SessionState {
   private sessionStartTime: number | null = null;
   private lastActivityMs: number | null = null;
   private lastPersistedActivityMs = 0;
+  // What this page has used, for when storage can't be written.
+  private allowances: Allowances | null = null;
 
   constructor(deps: SessionStateDeps) {
     this.storage = deps.storage;
@@ -120,6 +128,35 @@ export class SessionState {
     this.storage.removeItem(SAMPLING_STORAGE_KEY);
   }
 
+  // Per-session allowances: no more than `max` of `name` a session (hangs: ten).
+  // Stored beside the session id, so the count holds across the page loads
+  // that share it, and kept in memory too, for when storage can't be written.
+  allowanceLeft(name: string, max: number): number {
+    return Math.max(0, max - (this.allowancesUsed(this.getSessionId())[name] ?? 0));
+  }
+
+  // Uses one of them; false when none is left.
+  useAllowance(name: string, max: number): boolean {
+    const sessionId = this.getSessionId();
+    const used = this.allowancesUsed(sessionId);
+    const count = used[name] ?? 0;
+    if (count >= max) return false;
+    used[name] = count + 1;
+    this.allowances = { sessionId, used };
+    this.storage.setItem(ALLOWANCES_KEY, JSON.stringify(this.allowances));
+    return true;
+  }
+
+  // This session's counts, the higher of storage's and this page's for each.
+  private allowancesUsed(sessionId: string): Record<string, number> {
+    const used: Record<string, number> = {};
+    for (const record of [this.allowances, parseAllowances(this.storage.getItem(ALLOWANCES_KEY))]) {
+      if (!record || record.sessionId !== sessionId) continue;
+      for (const [name, count] of Object.entries(record.used)) used[name] = Math.max(used[name] ?? 0, count);
+    }
+    return used;
+  }
+
   // Tear down all session-scoped state — the storage keys AND their in-memory
   // mirrors — so a destroy() → init() cycle in the same host starts clean
   // instead of resurrecting a stale session id or activity clock.
@@ -128,9 +165,11 @@ export class SessionState {
     this.sessionStartTime = null;
     this.lastActivityMs = null;
     this.lastPersistedActivityMs = 0;
+    this.allowances = null;
     this.storage.removeItem("gcId");
     this.storage.removeItem("gcStartTime");
     this.storage.removeItem("gcLastActivity");
+    this.storage.removeItem(ALLOWANCES_KEY);
     this.clearSamplingDecision();
   }
 
@@ -149,5 +188,20 @@ export class SessionState {
   // the init-time check). False when there's no recorded start time (elapsed 0).
   isSessionExpired(nowMs: number = Date.now()): boolean {
     return this.getSessionElapsedMs(nowMs) >= this.getSessionMaxDuration();
+  }
+}
+
+function parseAllowances(raw: string | null): Allowances | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { sessionId?: unknown; used?: unknown };
+    if (typeof parsed?.sessionId !== "string" || !parsed.used || typeof parsed.used !== "object") return null;
+    const used: Record<string, number> = {};
+    for (const [name, count] of Object.entries(parsed.used)) {
+      if (typeof count === "number" && Number.isFinite(count)) used[name] = count;
+    }
+    return { sessionId: parsed.sessionId, used };
+  } catch {
+    return null;
   }
 }

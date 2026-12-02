@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
-  eventsOf,
   exceptionsOfType,
-  playgroundUrl,
+  FLUSH_EACH,
+  hasLongAnimationFrames,
+  openPlayground,
+  sendSentinel,
   startCollector,
   type Collector,
   type ReceivedEvent,
@@ -30,25 +32,11 @@ import {
  *   the 2 s default, a 2 s block clears 1000 ms, and a 1 s block never clears
  *   2 s.
  */
-const FLUSH_EACH = { transport: { batchSize: 1 } };
 // Past a probe tick, with time for a send to land.
 const SETTLE_MS = 2_500;
 const BUNDLE = /\/assets\/index-[^/]*\.js$/;
 // Every listener but hangs.
 const WITHOUT_HANGS = ["dom", "exceptions", "logs", "pageload", "navigation", "performance", "replay", "network", "crashes"];
-
-async function openPlayground(
-  page: Page,
-  collector: Collector,
-  options: Record<string, unknown> = {},
-  extra: Record<string, string> = {}
-): Promise<void> {
-  await page.goto(playgroundUrl(collector, { ...FLUSH_EACH, ...options }, extra));
-  await expect(page.getByText("groundcover SDK Playground")).toBeVisible();
-}
-
-const hasLongAnimationFrames = (page: Page): Promise<boolean> =>
-  page.evaluate(() => PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame") ?? false);
 
 const hangs = (collector: Collector): ReceivedEvent[] =>
   exceptionsOfType(collector.batches, "AppHang").map(({ event }) => event);
@@ -58,16 +46,6 @@ async function waitForHangs(collector: Collector, count = 1): Promise<ReceivedEv
     .poll(() => hangs(collector).length, { message: `${count} AppHang should arrive`, timeout: 15_000 })
     .toBeGreaterThanOrEqual(count);
   return hangs(collector);
-}
-
-async function sendSentinel(page: Page, collector: Collector, name: string): Promise<void> {
-  await page.evaluate((event) => window.groundcover?.sendCustomEvent({ event, attributes: {} }), name);
-  await expect
-    .poll(
-      () => eventsOf(collector.batches, "custom").some((event) => event.attributes?.custom_event_name === name),
-      { message: "the sentinel should arrive", timeout: 10_000 }
-    )
-    .toBe(true);
 }
 
 async function expectNoHang(page: Page, collector: Collector): Promise<void> {
@@ -102,6 +80,8 @@ async function textAt(page: Page, url: string, lineno: number, colno: number, le
 
 test.describe("RUM SDK | Main-thread hangs", () => {
   let collector: Collector;
+  const open = (page: Page, options: Record<string, unknown> = {}, extra: Record<string, string> = {}): Promise<void> =>
+    openPlayground(page, collector, { ...FLUSH_EACH, ...options }, extra);
 
   test.beforeEach(async () => {
     collector = await startCollector();
@@ -112,7 +92,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("a 3 s block is sent as one AppHang", async ({ page }) => {
-    await openPlayground(page, collector);
+    await open(page);
     const frames = await hasLongAnimationFrames(page);
 
     await page.locator("#hang-3s").click();
@@ -140,7 +120,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("the frame points at a native listener's handler, at the line and column a source map needs", async ({ page }) => {
-    await openPlayground(page, collector);
+    await open(page);
     test.skip(!(await hasLongAnimationFrames(page)), "frames need Long Animation Frames (Chromium)");
 
     await page.locator("#hang-native-3s").click();
@@ -160,7 +140,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("a React onClick hang credits the app's code, not an SDK wrapper", async ({ page }) => {
-    await openPlayground(page, collector);
+    await open(page);
     test.skip(!(await hasLongAnimationFrames(page)), "frames need Long Animation Frames (Chromium)");
 
     // Two different listeners. Wrapped by the SDK, both would be credited to
@@ -194,7 +174,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
         document.body.appendChild(button);
       })();`
     );
-    await openPlayground(page, collector);
+    await open(page);
     test.skip(!(await hasLongAnimationFrames(page)), "frames need Long Animation Frames (Chromium)");
     // Loaded without crossorigin, as most third-party widgets are.
     await page.evaluate((src) => {
@@ -225,7 +205,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
       await readHeld;
       await route.abort().catch(() => {});
     });
-    await openPlayground(page, collector);
+    await open(page);
     test.skip(!(await hasLongAnimationFrames(page)), "the position read needs Long Animation Frames (Chromium)");
 
     await page.locator("#hang-3s").click();
@@ -240,7 +220,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("an alert() held open for 3 s isn't a hang", async ({ page }) => {
-    await openPlayground(page, collector);
+    await open(page);
     page.once("dialog", async (dialog) => {
       await new Promise((resolve) => setTimeout(resolve, 3_000));
       await dialog.dismiss();
@@ -252,7 +232,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("a block under the 2 s default isn't sent", async ({ page }) => {
-    await openPlayground(page, collector);
+    await open(page);
 
     await page.locator("#hang-1s").click();
 
@@ -260,7 +240,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("options.hangThresholdMs lowers the bar", async ({ page }) => {
-    await openPlayground(page, collector, { hangThresholdMs: 1_000 });
+    await open(page, { hangThresholdMs: 1_000 });
 
     await page.locator("#hang-2s").click();
 
@@ -268,11 +248,11 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("at most 10 hangs are sent per session, counted across page loads", async ({ page }) => {
-    await openPlayground(page, collector);
+    await open(page);
     // Eight already sent this session, so the test needs three blocks, not eleven.
     await page.evaluate(() => {
       const sessionId = (window.groundcover as unknown as { getSessionId(): string }).getSessionId();
-      sessionStorage.setItem("gc_rum_hang_count", JSON.stringify({ sessionId, count: 8 }));
+      sessionStorage.setItem("gcAllowances", JSON.stringify({ sessionId, used: { hangs: 8 } }));
     });
 
     await page.locator("#hang-3s").click();
@@ -291,7 +271,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
 
   test("a freeze while the page loads is caught", async ({ page }) => {
     // The playground blocks for 3 s right after init, before React renders.
-    await openPlayground(page, collector, {}, { gcblock: "3000" });
+    await open(page, {}, { gcblock: "3000" });
     test.skip(
       !(await hasLongAnimationFrames(page)),
       "the timer probe starts after load; Long Animation Frames keeps the frames from before (Chromium)"
@@ -304,7 +284,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("nothing is sent for a block while the page is hidden", async ({ page }) => {
-    await openPlayground(page, collector);
+    await open(page);
     await page.getByText("Console Log").click();
 
     // A tab switch, simulated: Playwright can't hide a page. The block runs in
@@ -326,7 +306,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("options.errors.ignore can leave AppHang out", async ({ page }) => {
-    await openPlayground(page, collector, { errors: { ignore: ["AppHang"] } });
+    await open(page, { errors: { ignore: ["AppHang"] } });
 
     await page.locator("#hang-3s").click();
 
@@ -334,7 +314,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("enabledEvents without hangs sends none", async ({ page }) => {
-    await openPlayground(page, collector, { enabledEvents: WITHOUT_HANGS });
+    await open(page, { enabledEvents: WITHOUT_HANGS });
 
     await page.locator("#hang-3s").click();
 
@@ -344,7 +324,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   test("an error thrown in a click handler is still reported in full", async ({ page }) => {
     // The SDK wraps callbacks only where there are no Long Animation Frames;
     // either way, the error arrives with its message and frames.
-    await openPlayground(page, collector);
+    await open(page);
 
     await page.getByText("Throw Error").click();
 

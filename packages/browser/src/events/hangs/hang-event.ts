@@ -2,13 +2,14 @@ import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
 import type { EffectivePrivacy } from "@groundcover/rum-core/privacy/config";
 import type { ErrorEventAttributes } from "@groundcover/rum-core/events/types";
 import { truncate } from "@groundcover/rum-core/common/text";
+import { APP_HANG, bucketDuration, hangMessage } from "@groundcover/rum-core/events/errors/hang";
 import type { LoafScript } from "./long-animation-frames";
 import type { ScriptPosition } from "./script-positions";
 
 // A hang is sent as an `exception`, like the React Native SDK's: a frozen page
 // is an error the user lived through, so it lands in the same views and
-// groups by the same rules. `AppHang` is the error type on every platform.
-export const APP_HANG = "AppHang";
+// groups by the same rules. `AppHang` is the error type on every platform, and
+// the message and duration buckets are the React Native SDK's too.
 
 // How many of a frame's scripts go in the metadata, longest first.
 const MAX_SCRIPTS = 5;
@@ -34,20 +35,6 @@ export interface HangReport {
   heaviest?: LoafScript;
   /** The timer probe: how finely it measures. */
   precisionMs?: number;
-}
-
-export const hangMessage = (blockedMs: number): string =>
-  `Main thread blocked for ${Math.round(blockedMs)}ms`;
-
-/**
- * Group by duration BUCKET, not exact milliseconds, or every hang is its own
- * issue and the pattern (this page freezes for about 5 s) never shows. The
- * React Native SDK's buckets.
- */
-export function bucketDuration(durationMs: number): string {
-  if (durationMs < 1_000) return "<1s";
-  if (durationMs >= 30_000) return "30s+";
-  return `${Math.floor(durationMs / 1_000)}s`;
 }
 
 /**
@@ -91,8 +78,32 @@ function functionNameOf(script: LoafScript): string {
   return truncate({ text: script.sourceFunctionName || "anonymous", maxLength: MAX_FUNCTION_CHARS });
 }
 
-const roundedMs = (value: number | undefined): number | undefined =>
+export const roundedMs = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined;
+
+/**
+ * The longest `max` of these Long Animation Frames scripts, as hangs and INP's
+ * attribution send them. Invokers can hold URLs: redacted as the page URL's are.
+ */
+export function scriptSummaries(
+  scripts: ReadonlyArray<LoafScript>,
+  max: number,
+  privacy: EffectivePrivacy
+): Array<Record<string, unknown>> {
+  return [...scripts]
+    .sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0))
+    .slice(0, max)
+    .map((script) => ({
+      invoker: safeInvoker(script.invoker ?? "", privacy),
+      invoker_type: script.invokerType ?? "",
+      source_url: script.sourceURL ?? "",
+      source_function: script.sourceFunctionName ?? "",
+      source_char_position: script.sourceCharPosition ?? -1,
+      duration_ms: roundedMs(script.duration) ?? 0,
+      paused_ms: roundedMs(script.pauseDuration) ?? 0,
+      forced_style_and_layout_ms: roundedMs(script.forcedStyleAndLayoutDuration) ?? 0,
+    }));
+}
 
 /** The `exception` attributes of a hang. */
 export function hangAttributes(
@@ -124,19 +135,7 @@ export function hangAttributes(
     metadata.paused_ms = roundedMs(report.pausedMs) ?? 0;
     metadata.blocking_duration_ms = roundedMs(report.blockingDurationMs);
     metadata.position = context.position?.source ?? "none";
-    metadata.scripts = [...(report.scripts ?? [])]
-      .sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0))
-      .slice(0, MAX_SCRIPTS)
-      .map((script) => ({
-        invoker: safeInvoker(script.invoker ?? "", context.privacy),
-        invoker_type: script.invokerType ?? "",
-        source_url: script.sourceURL ?? "",
-        source_function: script.sourceFunctionName ?? "",
-        source_char_position: script.sourceCharPosition ?? -1,
-        duration_ms: roundedMs(script.duration) ?? 0,
-        paused_ms: roundedMs(script.pauseDuration) ?? 0,
-        forced_style_and_layout_ms: roundedMs(script.forcedStyleAndLayoutDuration) ?? 0,
-      }));
+    metadata.scripts = scriptSummaries(report.scripts ?? [], MAX_SCRIPTS, context.privacy);
   }
 
   return {

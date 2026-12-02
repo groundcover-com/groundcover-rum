@@ -21,6 +21,16 @@ export function getSessionStoragePlatform(): PlatformStorage | null {
   }
 }
 
+// localStorage, for what any later page of the app on this origin must read
+// (crash snapshots). Null where it can't be reached, as above.
+export function getLocalStoragePlatform(): Storage | null {
+  try {
+    return typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 // The web view provider for event enrichment: reads location + document.title
 // lazily at event time and derives the FINAL location to stamp. All the
 // web-specific derivation lives here, not in core: hash-route detection

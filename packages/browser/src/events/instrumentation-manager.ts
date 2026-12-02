@@ -1,4 +1,5 @@
 import { Logger } from "@groundcover/rum-core/common/logger";
+import { isEventEnabled } from "../config/enabled-events";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import { RandomIdGenerator } from "@groundcover/rum-core/common/id-generator";
 
@@ -14,7 +15,7 @@ import { NavigationListener } from "./listeners/navigation-listener";
 import { PageLoadListener } from "./listeners/page-load-listener";
 import { PerformanceListener } from "./listeners/performance-listener";
 import { SessionReplayListener } from "./listeners/session-replay-listener";
-import { HangsListener } from "./listeners/hangs-listener";
+import { HangsListener, MAX_HANGS_PER_SESSION } from "./listeners/hangs-listener";
 
 import { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import { UserPresenceMonitor } from "./user-presence-monitor";
@@ -147,12 +148,20 @@ export class InstrumentationManager {
         // emits on user input / DOM changes) — captured before beforeRotate
         // stops the listener, so the recording resumes under the new id.
         captureRotationContext: () => this.isReplayRecording(),
-        beforeRotate: () => this.stopReplayListener(),
+        // What listeners hold back goes out under the old id first: a hang
+        // waiting for its position happened in that session.
+        beforeRotate: () => {
+          this.drainPending();
+          this.stopReplayListener();
+        },
         afterRotate: (wasReplayActive) => this.syncReplayState(wasReplayActive),
         // Revive a paused-but-desired recording only on presence (a dom.event
         // or raw input) — never on absence or background traffic, so an
         // unattended tab can't record an empty screen.
-        onReconcile: (userPresent) => this.syncReplayState(userPresent),
+        onReconcile: (userPresent) => {
+          this.syncReplayState(userPresent);
+          if (userPresent) this.hangsListener?.wake();
+        },
         // notePresence consumes the input throttle — only genuine stamps.
         onPresenceStamped: (nowMs) => this.presenceMonitor?.notePresence(nowMs),
       },
@@ -185,61 +194,65 @@ export class InstrumentationManager {
     this.presenceMonitor?.destroy();
     this.presenceMonitor = new UserPresenceMonitor({
       onPresence: (nowMs) => this.lifecycle.reconcile(nowMs, true),
-      onIdle: () => this.pauseReplayOnIdle(),
+      onIdle: () => {
+        this.pauseReplayOnIdle();
+        this.hangsListener?.rest();
+      },
     });
     this.presenceMonitor.initialize();
 
     const config = this.configManager.getConfig();
-    const configuredEvents = config?.options?.enabledEvents;
-    const shouldEnableAll = !configuredEvents || configuredEvents.length === 0;
+    const enabled = (name: string) => isEventEnabled(config?.options?.enabledEvents, name);
     const actualEnabledEvents: string[] = [];
 
-    if (shouldEnableAll || configuredEvents?.includes("pageload")) {
+    if (enabled("pageload")) {
       this.pageLoadListener = new PageLoadListener(this.listenerDeps());
       this.pageLoadListener.initialize();
       actualEnabledEvents.push("pageload");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("dom")) {
+    if (enabled("dom")) {
       this.domEventsListener = new DomEventsListener(this.listenerDeps());
       this.domEventsListener.initialize();
       actualEnabledEvents.push("dom");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("logs")) {
+    if (enabled("logs")) {
       this.logEventsListener = new LogEventsListener(this.listenerDeps());
       this.logEventsListener.initialize();
       actualEnabledEvents.push("logs");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("exceptions")) {
+    if (enabled("exceptions")) {
       this.errorsEventsListener = new ErrorsEventsListener(this.listenerDeps());
       this.errorsEventsListener.initialize();
       actualEnabledEvents.push("exceptions");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("network")) {
+    if (enabled("network")) {
       this.networkEventsListener = new NetworkEventsListener(this.listenerDeps());
       this.networkEventsListener.initialize();
       actualEnabledEvents.push("network");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("performance")) {
+    if (enabled("performance")) {
       this.performanceListener = new PerformanceListener(this.listenerDeps());
       this.performanceListener.initialize();
       actualEnabledEvents.push("performance");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("hangs")) {
+    if (enabled("hangs")) {
       this.hangsListener = new HangsListener(this.listenerDeps(), {
-        sessionId: () => this.session.getSessionId(),
+        hangsLeft: () => this.session.allowanceLeft("hangs", MAX_HANGS_PER_SESSION),
+        takeHang: () => this.session.useAllowance("hangs", MAX_HANGS_PER_SESSION),
+        wasHidden: (start, end) => this.pageVisibility.wasHiddenBetween(start, end),
       });
       this.hangsListener.initialize();
       actualEnabledEvents.push("hangs");
     }
 
     // we always initialize the navigation listener, even if it's not enabled, so we can track navigations manually
-    this.navigationListener = new NavigationListener(this.listenerDeps(), { isEnabled: shouldEnableAll || configuredEvents?.includes("navigation") });
+    this.navigationListener = new NavigationListener(this.listenerDeps(), { isEnabled: enabled("navigation") });
     this.navigationListener.initialize();
     actualEnabledEvents.push("navigation");
 
@@ -286,8 +299,7 @@ export class InstrumentationManager {
   }
 
   private isNavigationTrackingEnabled(): boolean {
-    const config = this.configManager.getConfig();
-    return config?.options?.enabledEvents?.includes("navigation") || config?.options?.enabledEvents?.length === 0;
+    return isEventEnabled(this.configManager.getConfig()?.options?.enabledEvents, "navigation");
   }
 
   startNavigation(metadata: Record<string, unknown>) {
@@ -373,16 +385,20 @@ export class InstrumentationManager {
     this.stopReplayListener();
   }
 
-  // Sync-drain any pending scheduled replay batch into EventsPool — used by
-  // setSessionId so a not-yet-fired pack/flush can't land under the new id.
-  flushPendingReplay(): void {
-    this.sessionReplayListener?.flushPendingSync();
-  }
-
-  // Hangs still waiting for their script position go out without it, with the
-  // send the page is about to make as it's hidden or left.
-  flushPendingHangs(): void {
-    this.hangsListener?.flushPending();
+  // Puts into the pool, now, what listeners still hold back: replay frames
+  // scheduled for a batch of their own, and hangs waiting for their script
+  // position (without it). For a send that must carry them: the page hidden or
+  // left, or the session about to change, so nothing lands under the new id.
+  // Each guarded on its own: one failing must not cost the other.
+  drainPending(): void {
+    const drains = [() => this.sessionReplayListener?.flushPendingSync(), () => this.hangsListener?.flushPending()];
+    for (const drain of drains) {
+      try {
+        drain();
+      } catch (error) {
+        handleError(error);
+      }
+    }
   }
 
   // Reconcile actual recording state with desired state, given a presence

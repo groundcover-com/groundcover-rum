@@ -198,6 +198,31 @@ describe("CrashReporter", () => {
     expect(store.list()).toEqual([]);
   });
 
+  it("sends it when beforeSend returns nothing, as React Native does", async () => {
+    store.write(dead("p1"));
+    await run(reporter({ beforeSend: () => undefined }));
+    expect(sent).toHaveLength(1);
+  });
+
+  it("keeps the snapshot, without waiting, when there's no API key to send with", async () => {
+    store.write(dead("p1"));
+    const config = new ConfigManager();
+    config.initialize({ appId: APP, apiKey: "", dsn: "https://collector.example.com", cluster: "c" } as never);
+    const keyless = new CrashReporter({
+      appId: APP,
+      pageId: "this-page",
+      config,
+      idGenerator: new RandomIdGenerator(),
+      store,
+      sendBatch,
+    });
+    const started = performance.now();
+    await run(keyless);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(sent).toHaveLength(0);
+    expect(store.read("p1")).not.toBeNull();
+  });
+
   it("leaves it out when options.errors.ignore matches", async () => {
     store.write(dead("p1"));
     await run(reporter({ errors: { ignore: ["PageCrash"] } }));
@@ -232,24 +257,38 @@ describe("CrashReporter", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("scans once the page is idle, not inside init()", async () => {
+    store.write(dead("p1"));
+    const crashReporter = reporter();
+    crashReporter.start();
+    await settleLocks(20);
+    expect(sent).toHaveLength(0);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    crashReporter.stop();
+  });
+
+  it("scans nothing when stopped before the page is idle", async () => {
+    store.write(dead("p1"));
+    const crashReporter = reporter();
+    crashReporter.start();
+    crashReporter.stop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settleLocks(20);
+    expect(sent).toHaveLength(0);
+    expect(store.read("p1")).not.toBeNull();
+  });
+
   it("waits for a prerendered page to be shown", async () => {
     store.write(dead("p1"));
     Object.defineProperty(document, "prerendering", { value: true, configurable: true });
     reporter().start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
     await settleLocks();
     expect(sent).toHaveLength(0);
 
     Object.defineProperty(document, "prerendering", { value: false, configurable: true });
     document.dispatchEvent(new Event("prerenderingchange"));
-    await settleLocks(20);
-    expect(sent).toHaveLength(1);
-  });
-
-  it("deletes every other page's snapshot unsent on discardAll()", () => {
-    store.write(dead("p1"));
-    store.write(dead("this-page"));
-    reporter().discardAll();
-    expect(store.list().map((item) => item.pageId)).toEqual(["this-page"]);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
   });
 
   it("leaves other apps' snapshots alone", async () => {

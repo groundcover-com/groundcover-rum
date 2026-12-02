@@ -35,15 +35,53 @@ describe("DialogPauses", () => {
     expect(pauses.overlapMs(5_000, 6_000)).toBe(0);
   });
 
-  it("passes the dialog's result through and records it even when it throws", () => {
+  it("passes the dialog's result through", () => {
+    const savedConfirm = Object.getOwnPropertyDescriptor(window, "confirm");
+    const hostConfirm = vi.fn(() => {
+      now += 2_000;
+      return true;
+    });
+    Object.defineProperty(window, "confirm", { value: hostConfirm, writable: true, configurable: true });
+    try {
+      pauses.start();
+      expect(window.confirm("Delete?")).toBe(true);
+      expect(hostConfirm).toHaveBeenCalledWith("Delete?");
+      expect(pauses.overlapMs(0, 10_000)).toBe(2_000);
+    } finally {
+      pauses.stop();
+      if (savedConfirm) Object.defineProperty(window, "confirm", savedConfirm);
+      else delete (window as unknown as Record<string, unknown>).confirm;
+    }
+  });
+
+  it("records the pause even when the dialog throws", () => {
     pauses.start();
-    (window as unknown as { confirm: unknown }).confirm = undefined;
     hostAlert.mockImplementationOnce(() => {
       now += 500;
       throw new Error("blocked by sandbox");
     });
     expect(() => window.alert("x")).toThrow("blocked by sandbox");
     expect(pauses.overlapMs(0, 10_000)).toBe(500);
+  });
+
+  it("counts the \"Leave page?\" prompt, from beforeunload to the next task", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      pauses.start();
+      window.dispatchEvent(new Event("beforeunload"));
+      // The prompt is open for 4 s; the user stays.
+      now += 4_000;
+      expect(pauses.overlapMs(0, 10_000)).toBe(9_000);
+      vi.runAllTimers();
+      expect(pauses.overlapMs(0, 10_000)).toBe(4_000);
+
+      pauses.stop();
+      window.dispatchEvent(new Event("beforeunload"));
+      vi.runAllTimers();
+      expect(pauses.overlapMs(0, 10_000)).toBe(4_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("restores the page's own dialog when stopped", () => {

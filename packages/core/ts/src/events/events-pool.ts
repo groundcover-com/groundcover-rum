@@ -126,7 +126,7 @@ export class EventsPool<TType extends string = string> {
   // flush/flushSync/batch/lifecycle sends hold instead of shipping; null = no
   // gate, so every send goes out. SessionLifecycle owns the presence policy.
   private flushGate: FlushGate<TType> | null = null;
-  // Depth of `holdingBatchFlush` calls: while above 0, a full batch waits for
+  // Depth of `flush({ drain })` calls: while above 0, a full batch waits for
   // the caller's own flush instead of being sent on its own.
   private batchFlushHolds = 0;
 
@@ -347,24 +347,22 @@ export class EventsPool<TType extends string = string> {
   }
 
   /**
-   * Runs `add` with batch-size sends held: events it adds stay in the buffer
-   * even past `batchSize`, for the flush the caller makes next. For a host
-   * about to make its lifecycle send (the page is being left): what it drains
-   * into the pool first must go in that send, not in an ordinary one the page
-   * would cancel as it goes. Never throws.
+   * Sends what's buffered. `lifecycle`: the host's send as the page is hidden
+   * or left (see isFlushAllowed). `drain` runs first, with batch-size sends
+   * held, for what the host still holds back: what it adds goes in this send,
+   * not in an ordinary one of its own that the page would cancel as it goes.
    */
-  holdingBatchFlush(add: () => void): void {
-    this.batchFlushHolds += 1;
-    try {
-      add();
-    } catch (error) {
-      handleError(error);
-    } finally {
-      this.batchFlushHolds -= 1;
+  flush({ lifecycle = false, drain }: { lifecycle?: boolean; drain?: () => void } = {}) {
+    if (drain) {
+      this.batchFlushHolds += 1;
+      try {
+        drain();
+      } catch (error) {
+        handleError(error);
+      } finally {
+        this.batchFlushHolds -= 1;
+      }
     }
-  }
-
-  flush({ lifecycle = false }: { lifecycle?: boolean } = {}) {
     try {
       if (!this.initialized) return;
 

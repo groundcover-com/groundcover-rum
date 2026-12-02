@@ -8,9 +8,12 @@ import type { LoafScript } from "./long-animation-frames";
  *
  * Newer Chrome versions give the line and column. Others give only an offset
  * into the script's text, so the SDK reads the text (from the HTTP cache,
- * usually) and counts lines itself. It reads only scripts from the page's own
- * origin: no cross-origin downloads, and no reads a Content-Security-Policy
- * would report. Each script is read at most once per page.
+ * usually) up to that offset and counts lines itself. It reads only what the
+ * page loaded as a script from its own origin: never the page (an inline
+ * script's offset counts from its element, not the page), nor a URL the app
+ * fetched. A Content-Security-Policy whose `connect-src` leaves out the page's
+ * origin blocks the read, and reports it if it reports violations; after the
+ * first read that fails that way, the SDK reads no more on this page.
  */
 export type ScriptPosition = {
   lineno: number;
@@ -19,12 +22,11 @@ export type ScriptPosition = {
   source: "source-line" | "script-text";
 };
 
-// A script larger than this isn't read: holding its text costs more than one
-// frame's position is worth.
-const MAX_SCRIPT_CHARS = 16 * 1024 * 1024;
 const READ_TIMEOUT_MS = 10_000;
+// Resource Timing's kinds for requests the app made itself.
+const APP_REQUESTS = new Set(["fetch", "xmlhttprequest", "beacon", "iframe", "frame"]);
 
-type ScriptText = { length: number; lineStarts: number[] };
+type Position = { lineno: number; colno: number };
 
 /** The position the browser gave, if it gave one. */
 export function positionFromEntry(script: LoafScript): ScriptPosition | null {
@@ -36,105 +38,127 @@ export function positionFromEntry(script: LoafScript): ScriptPosition | null {
   return null;
 }
 
-/** Offsets where each line starts. */
-export function lineStartsOf(text: string): number[] {
-  const starts = [0];
-  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
-    starts.push(index + 1);
+/**
+ * Counts lines through a text, a chunk at a time, up to `offset`. A `\r`
+ * before a `\n` belongs to the line it ends, so CRLF text counts the same.
+ */
+class LineCounter {
+  private lineno = 1;
+  private lineStart = 0;
+  private read = 0;
+
+  constructor(private readonly offset: number) {}
+
+  /** The next chunk; the 1-based line and column, as V8 counts them, once the offset is in. */
+  feed(chunk: string): Position | null {
+    const base = this.read;
+    for (let index = chunk.indexOf("\n"); index !== -1 && base + index < this.offset; index = chunk.indexOf("\n", index + 1)) {
+      this.lineno += 1;
+      this.lineStart = base + index + 1;
+    }
+    this.read += chunk.length;
+    return this.offset < this.read ? { lineno: this.lineno, colno: this.offset - this.lineStart + 1 } : null;
   }
-  return starts;
 }
 
-/**
- * The 1-based line and column of `offset` in a text with these line starts and
- * this length, as V8 counts them; null past the end. A `\r` before a `\n`
- * belongs to the line it ends, so CRLF text counts the same.
- */
-export function positionAt(text: ScriptText, offset: number): { lineno: number; colno: number } | null {
-  if (!Number.isInteger(offset) || offset < 0 || offset >= text.length) return null;
-  const { lineStarts } = text;
-  let low = 0;
-  let high = lineStarts.length - 1;
-  while (low < high) {
-    const middle = (low + high + 1) >> 1;
-    if (lineStarts[middle]! <= offset) low = middle;
-    else high = middle - 1;
-  }
-  return { lineno: low + 1, colno: offset - lineStarts[low]! + 1 };
+const isOffset = (offset: unknown): offset is number => typeof offset === "number" && Number.isInteger(offset) && offset >= 0;
+
+/** The 1-based line and column of `offset` in `text`; null past the end. */
+export function positionAt(text: string, offset: number): Position | null {
+  return isOffset(offset) ? new LineCounter(offset).feed(text) : null;
 }
 
 export class ScriptPositions {
-  private readonly texts = new Map<string, Promise<ScriptText | null>>();
+  // Each script position at most once per page.
+  private readonly positions = new Map<string, Promise<Position | null>>();
+  // The page's fetch when the SDK started: a wrapper the app adds later, which
+  // could drop the SDK's mark on the request, never sees the read.
+  private readonly fetch: typeof fetch | null =
+    typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
+  // A read failed on the network or the page's CSP: no more on this page.
+  private blocked = false;
 
-  /**
-   * Whether `lookup` can find this script's position: it has an offset and a
-   * same-origin URL that isn't the page itself (an inline script's offset
-   * counts from the script element, not the page).
-   */
+  /** Whether `lookup` can find this script's position: an offset, and a script the SDK may read. */
   canRead(script: LoafScript): boolean {
-    return this.readableUrl(script) !== null;
+    return !this.blocked && this.fetch !== null && isOffset(script.sourceCharPosition) && readableUrl(script) !== null;
   }
 
   /** The position, from the script's text; null when it can't be read. Never rejects. */
   async lookup(script: LoafScript): Promise<ScriptPosition | null> {
-    const url = this.readableUrl(script);
-    if (!url) return null;
     try {
-      let text = this.texts.get(url);
-      if (!text) {
-        text = readScript(url);
-        this.texts.set(url, text);
+      if (!this.canRead(script)) return null;
+      const url = readableUrl(script)!;
+      const offset = script.sourceCharPosition as number;
+      const key = `${url}#${offset}`;
+      let position = this.positions.get(key);
+      if (!position) {
+        position = this.read(url, offset);
+        this.positions.set(key, position);
       }
-      const read = await text;
-      const position = read ? positionAt(read, script.sourceCharPosition as number) : null;
-      return position ? { ...position, source: "script-text" } : null;
+      const found = await position;
+      return found ? { ...found, source: "script-text" } : null;
     } catch {
       return null;
     }
   }
 
-  private readableUrl(script: LoafScript): string | null {
+  private async read(url: string, offset: number): Promise<Position | null> {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = setTimeout(() => controller?.abort(), READ_TIMEOUT_MS);
+    let response: Response;
     try {
-      const offset = script.sourceCharPosition;
-      if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) return null;
-      if (!script.sourceURL) return null;
-      const location = globalThis.location;
-      if (!location) return null;
-      const url = new URL(script.sourceURL, location.href);
-      if (url.origin !== location.origin) return null;
-      if (!/^https?:$/.test(url.protocol)) return null;
-      url.hash = "";
-      const page = new URL(location.href);
-      page.hash = "";
-      if (url.href === page.href) return null;
-      return url.href;
+      response = await this.fetch!(
+        url,
+        sdkRequestInit({ cache: "force-cache", credentials: "same-origin", signal: controller?.signal })
+      );
+    } catch {
+      this.blocked = true;
+      clearTimeout(timer);
+      return null;
+    }
+    try {
+      if (!response.ok) return null;
+      // An app server answering an unknown path with its HTML page.
+      if (/html/i.test(response.headers.get("content-type") ?? "")) return null;
+      const counter = new LineCounter(offset);
+      if (!response.body || typeof TextDecoderStream !== "function") return counter.feed(await response.text());
+      // Only as far as the offset: no more of the script is decoded or kept.
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return null;
+          const position = counter.feed(value);
+          if (position) return position;
+        }
+      } finally {
+        reader.cancel().catch(() => {});
+      }
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
 
-async function readScript(url: string): Promise<ScriptText | null> {
-  const fetchFn = globalThis.fetch;
-  if (typeof fetchFn !== "function") return null;
-  const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = setTimeout(() => controller?.abort(), READ_TIMEOUT_MS);
+// The script's URL, if the page loaded it as a script from its own origin: a
+// <script src>, or a request the browser made for one (a module import, a
+// preload). Null for the page itself, for a URL only the app fetched, and for
+// any other origin.
+function readableUrl(script: LoafScript): string | null {
   try {
-    const response = await fetchFn(
-      url,
-      sdkRequestInit({ cache: "force-cache", credentials: "same-origin", signal: controller?.signal })
-    );
-    if (!response.ok) return null;
-    // An app server answering an unknown path with its HTML page.
-    if (/html/i.test(response.headers.get("content-type") ?? "")) return null;
-    const length = Number(response.headers.get("content-length"));
-    if (Number.isFinite(length) && length > MAX_SCRIPT_CHARS * 4) return null;
-    const text = await response.text();
-    if (text.length > MAX_SCRIPT_CHARS) return null;
-    return { length: text.length, lineStarts: lineStartsOf(text) };
+    const location = globalThis.location;
+    if (!script.sourceURL || !location) return null;
+    const url = new URL(script.sourceURL, location.href);
+    if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return null;
+    url.hash = "";
+    const href = url.href;
+    const withoutHash = (src: string) => src.split("#")[0];
+    if (Array.from(globalThis.document?.scripts ?? []).some((element) => withoutHash(element.src) === href)) return href;
+    const entries = (globalThis.performance?.getEntriesByName?.(href, "resource") ?? []) as PerformanceResourceTiming[];
+    return entries.some((entry) => !APP_REQUESTS.has(entry.initiatorType)) ? href : null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }

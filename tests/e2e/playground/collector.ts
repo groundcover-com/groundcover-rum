@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { expect, type Page } from "@playwright/test";
 import type { EventType } from "./utils";
 
 /**
@@ -132,4 +133,36 @@ export function playgroundUrl(
   const params = new URLSearchParams({ gcdsn: collector.origin, ...extra });
   if (options) params.set("gcp", Buffer.from(JSON.stringify(options)).toString("base64"));
   return `${BASE}${path}?${params}`;
+}
+
+/** Playground options that send each event as it's added, without waiting for the batch timer. */
+export const FLUSH_EACH = { transport: { batchSize: 1 } };
+
+/** Opens the playground, sending to `collector`, and waits for it to render. */
+export async function openPlayground(
+  page: Page,
+  collector: Pick<Collector, "origin">,
+  options?: Record<string, unknown>,
+  extra: Record<string, string> = {}
+): Promise<void> {
+  await page.goto(playgroundUrl(collector, options, extra));
+  await expect(page.getByText("groundcover SDK Playground")).toBeVisible();
+}
+
+/** Whether the browser has Long Animation Frames (Chromium). */
+export const hasLongAnimationFrames = (page: Page): Promise<boolean> =>
+  page.evaluate(() => PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame") ?? false);
+
+/**
+ * Sends a custom event and waits for it to arrive: whatever the page sent
+ * before it has arrived too. How a spec shows that nothing was sent.
+ */
+export async function sendSentinel(page: Page, collector: Pick<Collector, "batches">, name: string): Promise<void> {
+  await page.evaluate((event) => window.groundcover?.sendCustomEvent({ event, attributes: {} }), name);
+  await expect
+    .poll(() => eventsOf(collector.batches, "custom").some((event) => event.attributes?.custom_event_name === name), {
+      message: "the sentinel should arrive",
+      timeout: 10_000,
+    })
+    .toBe(true);
 }

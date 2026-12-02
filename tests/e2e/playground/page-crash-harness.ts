@@ -1,8 +1,9 @@
 import { expect, type BrowserContext, type Page } from "@playwright/test";
 import {
-  eventsOf,
   exceptionsOfType,
-  playgroundUrl,
+  FLUSH_EACH,
+  openPlayground,
+  sendSentinel as sendSentinelTo,
   type Collector,
   type ReceivedBatch,
   type ReceivedEvent,
@@ -11,7 +12,6 @@ import {
 // Shared by the page crash specs: see page-crash.spec.ts for what they cover
 // and how a death is simulated.
 export const APP_PREFIX = "gc_rum_page:playground:";
-export const FLUSH_EACH = { transport: { batchSize: 1 } };
 export const SETTLE_MS = 2_000;
 export const WITHOUT_CRASHES = ["dom", "exceptions", "logs", "pageload", "navigation", "performance", "network", "hangs"];
 
@@ -40,10 +40,8 @@ export type Snapshot = {
 
 /** The specs' helpers, bound to the collector the current test runs. */
 export function crashHelpers(current: () => Collector) {
-  async function open(page: Page, options: Record<string, unknown> = {}, extra: Record<string, string> = {}): Promise<void> {
-    await page.goto(playgroundUrl(current(), { ...FLUSH_EACH, ...options }, extra));
-    await expect(page.getByText("groundcover SDK Playground")).toBeVisible();
-  }
+  const open = (page: Page, options: Record<string, unknown> = {}, extra: Record<string, string> = {}): Promise<void> =>
+    openPlayground(page, current(), { ...FLUSH_EACH, ...options }, extra);
 
   const snapshots = (page: Page): Promise<Snapshot[]> =>
     page.evaluate(
@@ -101,15 +99,7 @@ export function crashHelpers(current: () => Collector) {
   }
 
   // Whatever a page would have sent by now has arrived once its sentinel has.
-  async function sendSentinel(page: Page, name: string): Promise<void> {
-    await page.evaluate((event) => window.groundcover?.sendCustomEvent({ event, attributes: {} }), name);
-    await expect
-      .poll(() => eventsOf(current().batches, "custom").some((event) => event.attributes?.custom_event_name === name), {
-        message: "the sentinel should arrive",
-        timeout: 10_000,
-      })
-      .toBe(true);
-  }
+  const sendSentinel = (page: Page, name: string): Promise<void> => sendSentinelTo(page, current(), name);
 
   async function expectNoCrash(page: Page): Promise<void> {
     await page.waitForTimeout(SETTLE_MS);

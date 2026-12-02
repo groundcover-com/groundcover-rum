@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManager } from "@/session-manager/session-manager";
+import { InstrumentationManager } from "@/events/instrumentation-manager";
 import type { SDKConfigInput } from "@/config/types";
 import { BASE_CONFIG, drainAsyncSends } from "@/test-utils/pipeline";
 import { FakeLockManager, installFakeLocks, settleLocks } from "../test-utils/fake-locks";
@@ -106,6 +107,19 @@ describe("crash detection, wired into the SDK", () => {
     expect(store().read("dead")).toBeNull();
     // Not sampled: this page records nothing.
     expect(ownSnapshots()).toHaveLength(0);
+  });
+
+  it("reports nothing, and keeps the dead page's snapshot for the next load, when init fails", async () => {
+    store().write(deadPage("dead"));
+    vi.spyOn(InstrumentationManager.prototype, "instrument").mockImplementation(() => {
+      throw new Error("startup broke");
+    });
+    expect(() => new SessionManager(config({ sessionSampleRate: 1 }))).toThrow("startup broke");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settleLocks(20);
+    await drainAsyncSends();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(store().list().map((snapshot) => snapshot.pageId)).toEqual(["dead"]);
   });
 
   it("deletes snapshots unsent when sessionSampleRate is 0", async () => {

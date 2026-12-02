@@ -56,11 +56,11 @@ export function pausedMs(entry: LoafEntry): number {
 
 /**
  * How long the frame kept the main thread from the user: its duration less its
- * pauses. `dialogMs` is the time a dialog was open in the frame as the SDK saw
- * it, used when the browser counted less.
+ * pauses (`paused`, the frame's `pausedMs`). `dialogMs` is the time a dialog was
+ * open in the frame as the SDK saw it, used when the browser counted less.
  */
-export function blockedMs(entry: LoafEntry, dialogMs = 0): number {
-  return Math.max(0, finiteNonNegative(entry.duration) - Math.max(pausedMs(entry), finiteNonNegative(dialogMs)));
+export function blockedMs(entry: LoafEntry, dialogMs = 0, paused = pausedMs(entry)): number {
+  return Math.max(0, finiteNonNegative(entry.duration) - Math.max(paused, finiteNonNegative(dialogMs)));
 }
 
 /** The script that ran longest in the frame, the first of equals. */

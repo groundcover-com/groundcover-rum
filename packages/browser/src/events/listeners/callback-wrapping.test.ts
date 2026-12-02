@@ -26,6 +26,10 @@ vi.mock("@groundcover/rum-core/events/errors/shape-error", async (importOriginal
 // are held; the SDK's own timers are scheduled for real.
 const HELD = 987_654;
 
+// Read before the SDK is first imported: the listener patch, once installed,
+// stays for the rest of the file.
+const nativeAddEventListener = EventTarget.prototype.addEventListener;
+
 // Where this test environment differs from a browser, and how the tests cope:
 // - The global `EventTarget` is Node's, not the class happy-dom's nodes
 //   inherit from, so the tests point the global at the DOM's for the SDK to
@@ -166,7 +170,6 @@ describe("callback wrapping (errors the browser hides)", () => {
 
   describe("when the SDK isn't capturing exceptions", () => {
     it("hands the host the app's own callbacks and leaves addEventListener alone", () => {
-      const before = EventTarget.prototype.addEventListener;
       const callback = () => undefined;
       setTimeout(callback, HELD);
       init(["dom"]);
@@ -177,13 +180,14 @@ describe("callback wrapping (errors the browser hides)", () => {
 
       expect(held).toEqual([callback, callback, callback, callback]);
       expect(globalThis.setTimeout).toBe(hostSetTimeout);
-      expect(EventTarget.prototype.addEventListener).toBe(before);
+      expect(EventTarget.prototype.addEventListener).toBe(nativeAddEventListener);
     });
   });
 
   describe("where the browser has Long Animation Frames", () => {
-    // Those entries credit the function the browser called, so a wrapper would
-    // make every hang point at the SDK. Chromium shows these errors in full.
+    // Those entries credit the function the browser called, so while hangs or
+    // INP attribution read them, a wrapper would make every hang and INP
+    // script point at the SDK.
     let savedObserver: PropertyDescriptor | undefined;
     beforeEach(() => {
       savedObserver = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
@@ -202,10 +206,9 @@ describe("callback wrapping (errors the browser hides)", () => {
       else delete (globalThis as Record<string, unknown>).PerformanceObserver;
     });
 
-    it("hands the host the app's own callbacks and leaves addEventListener alone", () => {
-      const before = EventTarget.prototype.addEventListener;
+    it.each([["hangs"], ["performance"]])("hands the host the app's own callbacks while %s is on", (reader) => {
       const callback = () => undefined;
-      init();
+      init(["exceptions", reader]);
 
       setTimeout(callback, HELD);
       setInterval(callback, HELD);
@@ -214,11 +217,21 @@ describe("callback wrapping (errors the browser hides)", () => {
       expect(held).toEqual([callback, callback, callback]);
       expect(globalThis.setTimeout).toBe(hostSetTimeout);
       expect(globalThis.reportError).toBe(hostReportError);
-      expect(EventTarget.prototype.addEventListener).toBe(before);
+      expect(EventTarget.prototype.addEventListener).toBe(nativeAddEventListener);
+    });
+
+    it("still wraps them when neither hangs nor performance is on", () => {
+      const callback = () => undefined;
+      init(["exceptions"]);
+
+      setTimeout(callback, HELD);
+
+      expect(held).toHaveLength(1);
+      expect(held[0]).not.toBe(callback);
     });
 
     it("still reports an error the browser shows in full", () => {
-      init();
+      init(["exceptions", "hangs"]);
       const error = new Error("shown in full");
       window.dispatchEvent(new ErrorEvent("error", { error, message: "Uncaught Error: shown in full" }));
 

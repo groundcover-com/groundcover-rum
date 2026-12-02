@@ -1,4 +1,5 @@
 import { SDKConfigInput, SDKConfigUpdate } from "../config/types";
+import { isEventEnabled } from "../config/enabled-events";
 import { InstrumentationManager } from "../events/instrumentation-manager";
 import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { BROWSER_CONFIG_EXTENSION } from "../config/config-extension";
@@ -46,19 +47,9 @@ interface CoreHandles {
   instrumentation: InstrumentationManager;
   // Records that this page is alive, for crash detection on a later load.
   // Null when `crashes` is off or the browser can't (a frame, no Web Locks).
-  pageLife: PageLife | null;
+  pageLife: PageLifeRecorder | null;
 }
 
-interface PageLife {
-  store: PageSnapshotStore;
-  recorder: PageLifeRecorder;
-  stopObserving: () => void;
-}
-
-// `enabledEvents` as the instrumentation manager reads it: empty or missing is all.
-function isBrowserEventEnabled(enabledEvents: readonly string[] | undefined, name: string): boolean {
-  return !enabledEvents || enabledEvents.length === 0 || enabledEvents.includes(name);
-}
 
 // SessionManager is the browser SDK's COMPOSITION ROOT: it constructs every
 // core object (config, session state, pool, transporter, enricher,
@@ -121,24 +112,9 @@ export class SessionManager {
     const core = this.core;
     if (!core) return;
     core.session.persistLastActivity();
-    // What's still waiting goes in with this send: replay frames waiting for
-    // their own batch, and hangs waiting for their script position (without
-    // it). Held from a batch-size send of their own, which would be an
-    // ordinary request the page cancels as it's left. Each guarded on its own:
-    // one failing must not cost the other, or the batch.
-    core.pool.holdingBatchFlush(() => {
-      try {
-        core.instrumentation.flushPendingReplay();
-      } catch (error) {
-        handleError(error);
-      }
-      try {
-        core.instrumentation.flushPendingHangs();
-      } catch (error) {
-        handleError(error);
-      }
-    });
-    core.pool.flush({ lifecycle: true });
+    // What listeners still hold back goes in with this send, not in an
+    // ordinary one of its own that the page would cancel as it's left.
+    core.pool.flush({ lifecycle: true, drain: () => core.instrumentation.drainPending() });
   }
 
   constructor(config: SDKConfigInput) {
@@ -173,35 +149,41 @@ export class SessionManager {
       providedSessionId: config.sessionId,
     });
 
-    // Pages of this app that died while visible are reported now, BEFORE the
-    // sampling check: the dead page's session was sampled (only sampled pages
-    // record), whether or not this one is.
+    // Pages of this app that died while visible are reported whether or not
+    // this session is sampled: the dead page's session was (only sampled
+    // pages record). The reporter is made now, to read the tab's previous
+    // page before this one records itself, and started once init is done.
     const appId = configManager.getConfig()?.appId ?? "";
     const pageId = this.idGenerator.generateId();
-    const trackPageLife =
-      !!appId &&
-      isBrowserEventEnabled(config.options?.enabledEvents, "crashes") &&
-      canTrackPageLife();
-    if (trackPageLife) {
+    const crashStore =
+      appId && isEventEnabled(config.options?.enabledEvents, "crashes") && canTrackPageLife()
+        ? new PageSnapshotStore(appId)
+        : null;
+    let crashReporter: CrashReporter | null = null;
+    if (crashStore) {
       try {
-        const reporter = new CrashReporter({
-          appId,
-          pageId,
-          config: configManager,
-          idGenerator: this.idGenerator,
-          store: new PageSnapshotStore(appId),
-        });
         // No session is ever sampled: nothing recorded can be sent.
-        if (config.options?.sessionSampleRate === 0) {
-          reporter.discardAll();
-        } else {
-          this.crashReporter = reporter;
-          reporter.start();
-        }
+        if (config.options?.sessionSampleRate === 0) crashStore.removeAll();
+        else
+          crashReporter = new CrashReporter({
+            appId,
+            pageId,
+            config: configManager,
+            idGenerator: this.idGenerator,
+            store: crashStore,
+          });
       } catch (error) {
         handleError(error);
       }
     }
+    const startCrashReporter = () => {
+      this.crashReporter = crashReporter;
+      try {
+        crashReporter?.start();
+      } catch (error) {
+        handleError(error);
+      }
+    };
 
     const shouldSampleSession = resolveSamplingDecision({
       storage: this.storage,
@@ -210,6 +192,7 @@ export class SessionManager {
 
     if (!shouldSampleSession) {
       this.logger.log("[session-manager] session is not sampled");
+      startCrashReporter();
       return;
     }
 
@@ -259,7 +242,7 @@ export class SessionManager {
     // them down here and leave the SDK cleanly uninitialized instead of
     // leaking a timer/listener into the host app. Contained: init must never
     // crash the host.
-    let pageLife: PageLife | null = null;
+    let pageLife: PageLifeRecorder | null = null;
     try {
       eventsPool.initialize();
 
@@ -271,19 +254,17 @@ export class SessionManager {
 
       instrumentationManager.instrument();
 
-      if (trackPageLife) {
-        const store = new PageSnapshotStore(appId);
-        const recorder = new PageLifeRecorder({
+      if (crashStore) {
+        pageLife = new PageLifeRecorder({
           appId,
           pageId,
-          store,
+          store: crashStore,
           envelope: () => eventsPool.getSessionAttributes(),
           view: getCurrentView,
+          // Actions and route changes, as the SDK sends them (already masked).
+          observe: (listener) => eventsPool.observeEnqueued(listener),
         });
-        // Actions and route changes, as the SDK sends them (already masked).
-        const stopObserving = eventsPool.observeEnqueued((event) => recorder.noteEvent(event));
-        pageLife = { store, recorder, stopObserving };
-        recorder.start();
+        pageLife.start();
       }
 
       this.core = {
@@ -311,8 +292,10 @@ export class SessionManager {
       this.core = null;
       // Rethrow so the `manager = new SessionManager(...)` assignment in init()
       // never completes; init()'s try/catch contains it at the public boundary.
+      // The crash reporter never started: the next load reports what it would have.
       throw error;
     }
+    startCrashReporter();
   }
 
   private wireHideHandler(): void {
@@ -348,7 +331,7 @@ export class SessionManager {
     }
 
     this.core.config.updateConfig({ user: userIdentifier });
-    this.core.pageLife?.recorder.touch();
+    this.core.pageLife?.touch();
   }
 
   updateConfig(params: SDKConfigUpdate) {
@@ -378,8 +361,8 @@ export class SessionManager {
       // again without them. Changed: recorded again soon.
       const pageLife = this.core.pageLife;
       if (pageLife && Object.hasOwn(params, "user")) {
-        if (params.user === null) pageLife.store.removeAll();
-        pageLife.recorder.touch(params.user === null);
+        if (params.user === null) pageLife.forgetUser();
+        else pageLife.touch();
       }
 
       // rrweb mask/block selectors and canvas options are fixed at record() time. If this update
@@ -490,9 +473,10 @@ export class SessionManager {
     }
 
     try {
-      // Sync-drain any pending scheduled replay batch before the id flip so
-      // a setTimeout(0) pack can't enqueue under the new id.
-      this.core.instrumentation.flushPendingReplay();
+      // What listeners hold back goes out before the id flip, so a scheduled
+      // replay pack or a hang waiting for its position can't land under the
+      // new id.
+      this.core.instrumentation.drainPending();
 
       await this.core.pool.flushSync();
 
@@ -500,7 +484,7 @@ export class SessionManager {
 
       this.core.session.setSessionId(sessionId);
       this.core.session.setSessionStartTime(msToNs(Date.now()));
-      this.core.pageLife?.recorder.touch();
+      this.core.pageLife?.touch();
 
       this.logger.log("[session-manager] session ID set successfully:", sessionId);
     } catch (error) {
@@ -551,11 +535,9 @@ export class SessionManager {
   }
 }
 
-function stopPageLife(pageLife: PageLife | null): void {
-  if (!pageLife) return;
+function stopPageLife(pageLife: PageLifeRecorder | null): void {
   try {
-    pageLife.stopObserving();
-    pageLife.recorder.stop();
+    pageLife?.stop();
   } catch (error) {
     handleError(error);
   }

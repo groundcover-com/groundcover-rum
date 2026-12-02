@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { eventsOf, playgroundUrl, startCollector, type Collector, type ReceivedEvent } from "./collector";
+import { eventsOf, hasLongAnimationFrames, openPlayground, startCollector, type Collector, type ReceivedEvent } from "./collector";
 
 /**
  * INP carries what caused it: the element, the kind of input, the three phases
@@ -47,15 +47,12 @@ const vital = (name: string): ReceivedEvent | undefined =>
   vitals().find((event) => event.attributes?.performance_metric_name === name);
 
 test("INP says which element was slow, how its time was spent, and which scripts ran", async ({ page }) => {
-  await page.goto(playgroundUrl(collector));
-  await expect(page.getByText("groundcover SDK Playground")).toBeVisible();
+  await openPlayground(page, collector);
   test.skip(
     !(await page.evaluate(() => "PerformanceEventTiming" in window && "interactionId" in PerformanceEventTiming.prototype)),
     "this browser doesn't report interactions, so there's no INP"
   );
-  const longAnimationFrames = await page.evaluate(
-    () => PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame") ?? false
-  );
+  const longAnimationFrames = await hasLongAnimationFrames(page);
 
   // The handler blocks for 300 ms, then React re-renders.
   await page.locator("#slow-click").click();
@@ -89,8 +86,7 @@ test("INP says which element was slow, how its time was spent, and which scripts
 });
 
 test("the other web vitals keep their shape, with no attribution", async ({ page }) => {
-  await page.goto(playgroundUrl(collector));
-  await expect(page.getByText("groundcover SDK Playground")).toBeVisible();
+  await openPlayground(page, collector);
   // A click is the interaction the SDK waits for before it sends anything.
   await page.locator("#slow-click").click();
   await page.goto("about:blank");

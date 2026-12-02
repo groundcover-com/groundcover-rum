@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { exceptionsOfType, playgroundUrl, startCollector, type Collector } from "./collector";
-import { crashHelpers, DIE_HOOK, FLUSH_EACH, SETTLE_MS, WITHOUT_CRASHES } from "./page-crash-harness";
+import { exceptionsOfType, FLUSH_EACH, playgroundUrl, startCollector, type Collector } from "./collector";
+import { crashHelpers, DIE_HOOK, SETTLE_MS, WITHOUT_CRASHES } from "./page-crash-harness";
 /**
  * Pages that died while visible, reported as `PageCrash` on the next page load.
  *

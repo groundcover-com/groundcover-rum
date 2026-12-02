@@ -16,7 +16,7 @@ describe("PageSnapshotStore", () => {
 
   it("writes, reads and removes a page's snapshot under its app", () => {
     const store = new PageSnapshotStore("app-a");
-    expect(store.write(snapshot("p1"))).toBe(true);
+    store.write(snapshot("p1"));
     expect(localStorage.getItem("gc_rum_page:app-a:p1")).not.toBeNull();
     expect(store.read("p1")).toEqual(snapshot("p1"));
     store.remove("p1");
@@ -50,14 +50,24 @@ describe("PageSnapshotStore", () => {
     expect(new PageSnapshotStore("app-b").list()).toHaveLength(1);
   });
 
-  it("says so when it can't write", () => {
+  it("leaves a snapshot in a newer format to the SDK that wrote it", () => {
+    const newer = JSON.stringify({ ...snapshot("p2"), v: 2 });
+    localStorage.setItem("gc_rum_page:app-a:p2", newer);
+    const store = new PageSnapshotStore("app-a");
+    store.write(snapshot("p1"));
+    expect(store.list().map((item) => item.pageId)).toEqual(["p1"]);
+    expect(store.read("p2")).toBeNull();
+    expect(localStorage.getItem("gc_rum_page:app-a:p2")).toBe(newer);
+  });
+
+  it("goes on when it can't write", () => {
     const full = {
       setItem: () => {
         throw new Error("QuotaExceededError");
       },
     } as unknown as Storage;
-    expect(new PageSnapshotStore("app-a", full).write(snapshot("p1"))).toBe(false);
-    expect(new PageSnapshotStore("app-a", null).write(snapshot("p1"))).toBe(false);
+    expect(() => new PageSnapshotStore("app-a", full).write(snapshot("p1"))).not.toThrow();
+    expect(() => new PageSnapshotStore("app-a", null).write(snapshot("p1"))).not.toThrow();
   });
 });
 

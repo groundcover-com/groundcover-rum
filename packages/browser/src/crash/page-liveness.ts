@@ -1,3 +1,6 @@
+import { SafeStorage } from "@groundcover/rum-core/common/storage";
+import { getLocalStoragePlatform, getSessionStoragePlatform } from "../platform/web-platform";
+
 // What the page recorder and the crash reporter share: the names they meet
 // under, and the browser checks both make before they start.
 //
@@ -38,7 +41,7 @@ export function canTrackPageLife(): boolean {
       typeof document !== "undefined" &&
       window.top === window &&
       webLocks() !== null &&
-      typeof globalThis.localStorage !== "undefined"
+      getLocalStoragePlatform() !== null
     );
   } catch {
     // Reading `top` or localStorage can throw in sandboxed embeddings.
@@ -65,18 +68,13 @@ export function whenActivated(callback: () => void): () => void {
   return () => doc.removeEventListener("prerenderingchange", onActivated);
 }
 
+// Blocked: a crash in this tab is reported as found by a later visit.
+const tabStorage = (): SafeStorage => new SafeStorage(getSessionStoragePlatform());
+
 export function readTabPage(appId: string): string | null {
-  try {
-    return globalThis.sessionStorage?.getItem(tabPageKey(appId)) ?? null;
-  } catch {
-    return null;
-  }
+  return tabStorage().getItem(tabPageKey(appId));
 }
 
 export function writeTabPage(appId: string, pageId: string): void {
-  try {
-    globalThis.sessionStorage?.setItem(tabPageKey(appId), pageId);
-  } catch {
-    // Blocked: a crash in this tab is reported as found by a later visit.
-  }
+  tabStorage().setItem(tabPageKey(appId), pageId);
 }

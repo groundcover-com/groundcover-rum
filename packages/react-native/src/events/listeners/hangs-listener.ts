@@ -1,6 +1,9 @@
 import {
+  APP_HANG,
   BaseListener,
+  bucketDuration,
   handleError,
+  hangMessage,
   msToNs,
   type EnrichedEvent,
   type ErrorEventAttributes,
@@ -17,14 +20,6 @@ import { normalizeStackFrames } from "../../platform/native-bridge";
 // same fingerprint rules. The signals come from the native watchdogs, which report only stalls
 // the app RECOVERED from — one that killed the process arrives separately, from the system's
 // post-mortem record.
-
-/** Group by duration BUCKET, not exact milliseconds — otherwise every hang is
- *  its own issue and the pattern (this screen freezes for ~5s) never surfaces. */
-function bucketDuration(durationMs: number): string {
-  if (durationMs < 1_000) return "<1s";
-  if (durationMs >= 30_000) return "30s+";
-  return `${Math.floor(durationMs / 1_000)}s`;
-}
 
 export class HangsEventsListener extends BaseListener<RNExtraEventType> {
   // Guards a signal that arrives after teardown: the native side is not
@@ -67,11 +62,11 @@ export class HangsEventsListener extends BaseListener<RNExtraEventType> {
     // every hang. The README's "Querying hangs" section documents that rather than unifying the
     // value or adding a discriminator, because either alternative trades a name engineers actually
     // search for against a query that is one `IN` clause.
-    const errorType = payload.kind === "anr" ? "ANR" : "AppHang";
+    const errorType = payload.kind === "anr" ? "ANR" : APP_HANG;
 
     const attributes: ErrorEventAttributes = {
       error_type: errorType,
-      error_message: `Main thread blocked for ${durationMs}ms`,
+      error_message: hangMessage(durationMs),
       // iOS ships no stack for a hang (capturing another thread's backtrace needs machine-context
       // code KSCrash does not expose); Android does. Either way the event is worth sending, and the
       // same predicate guards the crash-record path — see native-bridge.

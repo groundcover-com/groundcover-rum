@@ -116,4 +116,42 @@ describe("PageVisibilityTracker", () => {
 
     expect(visibility.wasVisibleWithin(WINDOW_MS)).toBe(false);
   });
+
+  describe("wasHiddenBetween", () => {
+    let perf: number;
+    beforeEach(() => {
+      perf = 10_000;
+      vi.spyOn(performance, "now").mockImplementation(() => perf);
+    });
+
+    it("knows when the page was hidden, on the performance timeline", () => {
+      const visibility = startWhile("visible");
+      expect(visibility.wasHiddenBetween(0, 10_000)).toBe(false);
+
+      switchTo("hidden");
+      perf = 15_000;
+      switchTo("visible");
+      perf = 20_000;
+
+      expect(visibility.wasHiddenBetween(9_000, 11_000)).toBe(true);
+      expect(visibility.wasHiddenBetween(14_000, 18_000)).toBe(true);
+      expect(visibility.wasHiddenBetween(16_000, 20_000)).toBe(false);
+      expect(visibility.wasHiddenBetween(0, 9_000)).toBe(false);
+    });
+
+    it("counts a page that started hidden as hidden since it loaded", () => {
+      const visibility = startWhile("hidden");
+      perf = 12_000;
+      switchTo("visible");
+      expect(visibility.wasHiddenBetween(0, 1_000)).toBe(true);
+      expect(visibility.wasHiddenBetween(12_500, 13_000)).toBe(false);
+    });
+
+    it("counts a page hidden now up to now", () => {
+      const visibility = startWhile("visible");
+      switchTo("hidden");
+      perf = 30_000;
+      expect(visibility.wasHiddenBetween(25_000, 30_000)).toBe(true);
+    });
+  });
 });

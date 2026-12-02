@@ -24,6 +24,9 @@ describe("PageLifeRecorder", () => {
   let store: PageSnapshotStore;
   let recorder: PageLifeRecorder;
   let user: Record<string, unknown>;
+  // The events the SDK accepted, as the pool hands them to its observers.
+  let observers: Set<(event: BaseEvent) => void>;
+  const accept = (event: BaseEvent) => observers.forEach((listener) => listener(event));
 
   const start = () => {
     recorder = new PageLifeRecorder({
@@ -32,6 +35,10 @@ describe("PageLifeRecorder", () => {
       store,
       envelope: () => ({ session_id: "session-a", session_start_time: 1, user }),
       view: () => VIEW,
+      observe: (listener) => {
+        observers.add(listener);
+        return () => observers.delete(listener);
+      },
     });
     recorder.start();
   };
@@ -45,6 +52,7 @@ describe("PageLifeRecorder", () => {
     uninstall = installFakeLocks(locks);
     store = new PageSnapshotStore(APP);
     user = { id: "u-1", email: "someone@example.com" };
+    observers = new Set();
   });
 
   afterEach(() => {
@@ -79,7 +87,7 @@ describe("PageLifeRecorder", () => {
     await settleLocks();
 
     vi.advanceTimersByTime(1_000);
-    recorder.noteEvent(click("button#pay"));
+    accept(click("button#pay"));
     await settleLocks();
     expect(store.read(PAGE)!.lastAction).toBeUndefined();
 
@@ -96,9 +104,13 @@ describe("PageLifeRecorder", () => {
     start();
     await settleLocks();
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
-    recorder.noteEvent({ type: "navigation", attributes: {} } as unknown as BaseEvent);
+    const location = { path: "/orders/#", url: "https://app.example.com/orders/99", title: "Order" };
+    accept({ type: "navigation", attributes: { location } } as unknown as BaseEvent);
+    // Not inside the task that sent it.
+    expect(store.read(PAGE)!.lastSeenAt).toBe(1_700_000_000_000);
+    vi.advanceTimersByTime(0);
     await settleLocks();
-    expect(store.read(PAGE)!.lastSeenAt).toBe(1_700_000_005_000);
+    expect(store.read(PAGE)).toMatchObject({ lastSeenAt: 1_700_000_005_000, view: location });
   });
 
   it("records a visibility change at once", async () => {
@@ -129,7 +141,8 @@ describe("PageLifeRecorder", () => {
     // The leave was cancelled and the user goes on.
     setVisibility("visible");
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
-    recorder.noteEvent(click("button#stay"));
+    accept(click("button#stay"));
+    vi.advanceTimersByTime(0);
     await settleLocks();
     expect(locks.isHeld(LOCK)).toBe(true);
     expect(store.read(PAGE)!.lastAction).toEqual({ type: "click", target: "button#stay" });
@@ -147,12 +160,16 @@ describe("PageLifeRecorder", () => {
     expect(store.read(PAGE)).toBeNull();
     expect(locks.isHeld(LOCK)).toBe(false);
 
+    // Another page loaded in this tab meanwhile, and recorded itself as the tab's latest.
+    sessionStorage.setItem(tabPageKey(APP), "page-2");
     const restored = new Event("pageshow") as PageTransitionEvent;
     Object.defineProperty(restored, "persisted", { value: true });
     window.dispatchEvent(restored);
     await settleLocks();
     expect(locks.isHeld(LOCK)).toBe(true);
     expect(store.read(PAGE)).not.toBeNull();
+    // This page is the tab's latest again: a crash now is found by the tab's next load.
+    expect(sessionStorage.getItem(tabPageKey(APP))).toBe(PAGE);
   });
 
   it("leaves no snapshot and no lock on stop()", async () => {
@@ -197,7 +214,26 @@ describe("PageLifeRecorder", () => {
     user = {};
     vi.advanceTimersByTime(SNAPSHOT_INTERVAL_MS);
     recorder.touch();
+    vi.advanceTimersByTime(0);
     await settleLocks();
     expect(store.read(PAGE)!.session.user).toEqual({});
+  });
+
+  it("on forgetUser(), deletes every page's snapshot and records this one again", async () => {
+    start();
+    await settleLocks();
+    store.write({ ...store.read(PAGE)!, pageId: "dead-page" });
+    user = {};
+    recorder.forgetUser();
+    await settleLocks();
+    expect(store.list().map((item) => item.pageId)).toEqual([PAGE]);
+    expect(store.read(PAGE)!.session.user).toEqual({});
+  });
+
+  it("stops hearing the SDK's events on stop()", async () => {
+    start();
+    expect(observers.size).toBe(1);
+    recorder.stop();
+    expect(observers.size).toBe(0);
   });
 });

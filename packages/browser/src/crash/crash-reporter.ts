@@ -1,9 +1,9 @@
 import type { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import type { IdGenerator } from "@groundcover/rum-core/common/id-generator";
 import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
-import { isUsableEvent } from "@groundcover/rum-core/events/events-pool";
+import { applyHooksOutsidePool, sendConfirmed } from "@groundcover/rum-core/events/out-of-pool";
 import { isIgnoredError } from "@groundcover/rum-core/events/errors/ignore-errors";
-import { Transporter, type BatchSender } from "@groundcover/rum-core/transporter/transporter";
+import type { BatchSender } from "@groundcover/rum-core/transporter/transporter";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import { msToNs } from "@groundcover/rum-core/common/global";
 import type { BaseEvent, ErrorEventAttributes } from "@groundcover/rum-core/events/types";
@@ -13,9 +13,12 @@ import { pageLockName, readTabPage, webLocks, whenActivated } from "./page-liven
 
 export const PAGE_CRASH = "PageCrash";
 export const PAGE_CRASH_MESSAGE = "The page stopped while visible";
-// How long a report waits for the collector's answer. The transporter returns
-// without sending when it has no API key, so the answer would never come.
+// How long a report waits for the collector's answer, holding the dead page's
+// lock: the web sender has no timeout of its own.
 const DELIVERY_DEADLINE_MS = 35_000;
+// The scan waits for the browser to be idle, up to this long: it reads every
+// snapshot in localStorage, often the page's first use of it.
+const SCAN_IDLE_TIMEOUT_MS = 2_000;
 
 export interface CrashReporterDeps {
   appId: string;
@@ -45,13 +48,16 @@ export interface CrashReporterDeps {
 //
 // Like React Native's crash drain, each crash goes in its own batch under the
 // dead page's envelope (its session, its user), never this page's, with
-// `options.errors.ignore`, `beforeSend` and `enrichEvent` applied. It runs
-// whether or not this session is sampled: the dead page's session was.
+// `options.errors.ignore`, `beforeSend` and `enrichEvent` applied (see core's
+// out-of-pool.ts). It runs whether or not this session is sampled: the dead
+// page's session was. It runs once the page is shown and the browser is idle,
+// not inside the app's init().
 export class CrashReporter {
   private readonly deps: CrashReporterDeps;
   private readonly previousTabPage: string | null;
   private stopped = false;
   private cancelActivation: (() => void) | null = null;
+  private cancelIdle: (() => void) | null = null;
 
   constructor(deps: CrashReporterDeps) {
     this.deps = deps;
@@ -62,7 +68,10 @@ export class CrashReporter {
   start(): void {
     // A prerendered page reports once it's shown, like everything it sends.
     this.cancelActivation = whenActivated(() => {
-      this.run().catch(handleError);
+      this.cancelIdle = whenIdle(() => {
+        this.cancelIdle = null;
+        this.run().catch(handleError);
+      });
     });
   }
 
@@ -70,13 +79,8 @@ export class CrashReporter {
     this.stopped = true;
     this.cancelActivation?.();
     this.cancelActivation = null;
-  }
-
-  /** Deletes every snapshot unsent: no session is sampled (`sessionSampleRate: 0`). */
-  discardAll(): void {
-    for (const snapshot of this.deps.store.list()) {
-      if (snapshot.pageId !== this.deps.pageId) this.deps.store.remove(snapshot.pageId);
-    }
+    this.cancelIdle?.();
+    this.cancelIdle = null;
   }
 
   async run(): Promise<void> {
@@ -84,6 +88,7 @@ export class CrashReporter {
     if (!locks) return;
     for (const snapshot of this.deps.store.list()) {
       if (this.stopped) return;
+      // This page records itself by now.
       if (snapshot.pageId === this.deps.pageId) continue;
       if (Date.now() - snapshot.lastSeenAt > MAX_SNAPSHOT_AGE_MS) {
         this.deps.store.remove(snapshot.pageId);
@@ -123,37 +128,22 @@ export class CrashReporter {
       reservedAttributeKeys: ["location"],
       idGenerator: this.deps.idGenerator,
     });
-    let event = enricher.enrich({
+    const built = enricher.enrich({
       type: "exception",
       // When the page was last seen alive, not now.
       timestamp: msToNs(snapshot.lastSeenAt),
       attributes: this.attributes(snapshot),
     }) as BaseEvent;
-
-    // The pool would run these; this send doesn't go through it. A throwing
-    // beforeSend drops the event, as the pool does. A throwing or unusable
-    // enrichEvent leaves the event as built: a crash is worth more than what
-    // the hook would have added.
-    const beforeSend = options?.beforeSend as ((event: BaseEvent) => boolean) | undefined;
-    if (beforeSend) {
-      try {
-        if (!beforeSend(event)) return true;
-      } catch (error) {
-        handleError(error);
-        return true;
-      }
-    }
-    const enrichEvent = options?.enrichEvent as ((event: BaseEvent) => BaseEvent) | undefined;
-    if (enrichEvent) {
-      try {
-        const copy = JSON.parse(JSON.stringify(event)) as BaseEvent;
-        const enriched = enrichEvent(copy) ?? copy;
-        if (isUsableEvent(enriched)) event = enriched;
-      } catch (error) {
-        handleError(error);
-      }
-    }
-    return this.send(snapshot, event);
+    // Dropped by beforeSend: done with, and not tried again.
+    const event = applyHooksOutsidePool(built, options as never, handleError);
+    if (!event) return true;
+    // One batch, under the dead page's envelope.
+    return sendConfirmed({
+      config: this.deps.config,
+      sendBatch: this.deps.sendBatch ?? createWebBatchSender(),
+      batch: { sessionAttributes: snapshot.session, events: [event] },
+      deadlineMs: DELIVERY_DEADLINE_MS,
+    });
   }
 
   private attributes(snapshot: PageSnapshot): ErrorEventAttributes {
@@ -177,39 +167,20 @@ export class CrashReporter {
       },
     };
   }
+}
 
-  // One batch, under the dead page's envelope. Resolves whether the collector
-  // accepted it: the transporter counts any answer as sent, so the sender
-  // reports the status back here.
-  private async send(snapshot: PageSnapshot, event: BaseEvent): Promise<boolean> {
-    let settle: (delivered: boolean) => void = () => {};
-    const delivered = new Promise<boolean>((resolve) => {
-      settle = resolve;
-    });
-    const sendBatch = this.deps.sendBatch ?? createWebBatchSender();
-    const transporter = new Transporter({
-      config: this.deps.config,
-      sendBatch: (endpoint, request, options) => {
-        const sent = sendBatch(endpoint, request, options);
-        sent.then(
-          (response) => settle((response as { ok?: boolean } | undefined)?.ok === true),
-          () => settle(false)
-        );
-        return sent;
-      },
-    });
-    await transporter.send({ sessionAttributes: snapshot.session, events: [event] });
-
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        delivered,
-        new Promise<boolean>((resolve) => {
-          deadline = setTimeout(() => resolve(false), DELIVERY_DEADLINE_MS);
-        }),
-      ]);
-    } finally {
-      if (deadline) clearTimeout(deadline);
-    }
+// Runs `callback` once the browser is idle, or after SCAN_IDLE_TIMEOUT_MS at
+// the latest; where there's no requestIdleCallback (Safari), after the current
+// task. Returns a cancel function.
+function whenIdle(callback: () => void): () => void {
+  const host = globalThis as typeof globalThis & {
+    requestIdleCallback?: (callback: () => void, options: { timeout: number }) => number;
+    cancelIdleCallback?: (handle: number) => void;
+  };
+  if (typeof host.requestIdleCallback === "function" && typeof host.cancelIdleCallback === "function") {
+    const handle = host.requestIdleCallback(callback, { timeout: SCAN_IDLE_TIMEOUT_MS });
+    return () => host.cancelIdleCallback!(handle);
   }
+  const timer = setTimeout(callback, 0);
+  return () => clearTimeout(timer);
 }

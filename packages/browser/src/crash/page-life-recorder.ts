@@ -15,35 +15,43 @@ export interface PageLifeRecorderDeps {
   envelope: () => SessionAttributes;
   /** The page's view now, as its events carry it. */
   view: () => LocationAttributes | undefined;
+  /** Subscribes to the events the SDK accepts, already masked; returns the unsubscribe. */
+  observe: (listener: (event: BaseEvent) => void) => () => void;
 }
+
+// - waiting: started, but a prerendered page isn't shown yet.
+// - recording: keeps its snapshot, and its lock.
+// - leaving: `beforeunload` ran; the leave may still be cancelled.
+// - cached: `pagehide` ran; the page is in the back/forward cache, or gone.
+// - stopped: not started, or the SDK was destroyed.
+type State = "waiting" | "recording" | "leaving" | "cached" | "stopped";
 
 // Records that this page is alive, so a later page load can tell whether it
 // died: a snapshot in localStorage, kept while the page holds its Web Lock
 // (see page-liveness.ts).
 //
-// Written when the page is shown, when its visibility changes, and on actions
-// and route changes no more than once per 5 s. Deleted, and the lock let go,
-// when the page is left: on `beforeunload` as well as `pagehide`, since
-// Firefox decides whether a page can go in the back/forward cache before
-// `pagehide` runs, and a page holding a lock can't. A page restored from that
-// cache takes its lock again and writes a new snapshot. A page whose leave was
-// cancelled (a "leave site?" prompt, a download link) records again on the
-// user's next action.
+// Written when the page is shown, when its visibility changes, and after
+// actions and route changes no more than once per 5 s, never inside the
+// interaction's own task. Deleted, and the lock let go, when the page is left:
+// on `beforeunload` as well as `pagehide`, since Firefox decides whether a page
+// can go in the back/forward cache before `pagehide` runs, and a page holding a
+// lock can't. A page restored from that cache takes its lock again and writes a
+// new snapshot. A page whose leave was cancelled (a "leave site?" prompt, a
+// download link) records again on the user's next action.
 export class PageLifeRecorder {
   private readonly deps: PageLifeRecorderDeps;
   private readonly lockName: string;
   private readonly startedAt = Date.now();
-  private started = false;
-  // Shown at least once: a prerendered page records only from activation.
-  private activated = false;
-  // Why there's no snapshot now: the page is being left, or is in the
-  // back/forward cache. Writes wait until it's back.
-  private leaving: "beforeunload" | "pagehide" | null = null;
-  private release: (() => void) | null = null;
-  private lockRequest: Promise<boolean> | null = null;
+  private state: State = "stopped";
+  // This page's lock: resolves to the function that lets it go once granted,
+  // or to null when it wasn't granted while the page was recording.
+  private lock: Promise<(() => void) | null> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private lastWriteAt = Number.NEGATIVE_INFINITY;
   private lastAction: { type: string; target: string } | undefined;
+  // The view of the latest action or route change, as its event carries it.
+  private eventView: LocationAttributes | undefined;
+  private unsubscribe: (() => void) | null = null;
   private cancelActivation: (() => void) | null = null;
 
   constructor(deps: PageLifeRecorderDeps) {
@@ -52,8 +60,9 @@ export class PageLifeRecorder {
   }
 
   start(): void {
-    if (this.started) return;
-    this.started = true;
+    if (this.state !== "stopped") return;
+    this.state = "waiting";
+    this.unsubscribe = this.deps.observe((event) => this.noteEvent(event));
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     window.addEventListener("beforeunload", this.onBeforeUnload);
     // Capture, so this runs before the SDK's own pagehide send.
@@ -61,7 +70,7 @@ export class PageLifeRecorder {
     window.addEventListener("pageshow", this.onPageShow);
     // A prerendered page isn't shown yet: nobody can see it die.
     this.cancelActivation = whenActivated(() => {
-      this.activated = true;
+      this.state = "recording";
       writeTabPage(this.deps.appId, this.deps.pageId);
       this.writeNow();
     });
@@ -69,10 +78,12 @@ export class PageLifeRecorder {
 
   /** Stops recording and deletes this page's snapshot: the SDK was destroyed. */
   stop(): void {
-    if (!this.started) return;
-    this.started = false;
+    if (this.state === "stopped") return;
+    this.state = "stopped";
     this.cancelActivation?.();
     this.cancelActivation = null;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("beforeunload", this.onBeforeUnload);
     window.removeEventListener("pagehide", this.onPageHide, true);
@@ -82,20 +93,23 @@ export class PageLifeRecorder {
 
   /** An event the SDK accepted: an action or a route change updates the snapshot. */
   noteEvent(event: BaseEvent): void {
-    if (!this.started) return;
     try {
+      if (event.type !== "dom.event" && event.type !== "navigation") return;
+      const attributes = event.attributes as {
+        dom_event_type?: unknown;
+        dom_event_selector?: unknown;
+        location?: LocationAttributes;
+      };
+      if (attributes.location) this.eventView = attributes.location;
       if (event.type === "dom.event") {
-        const attributes = event.attributes as { dom_event_type?: unknown; dom_event_selector?: unknown };
         this.lastAction = {
           type: typeof attributes.dom_event_type === "string" ? attributes.dom_event_type : "",
           target: typeof attributes.dom_event_selector === "string" ? attributes.dom_event_selector : "",
         };
         // The user is still here: a leave they cancelled is over.
-        if (this.leaving === "beforeunload") this.leaving = null;
-        this.scheduleWrite();
-      } else if (event.type === "navigation") {
-        this.scheduleWrite();
+        if (this.state === "leaving") this.state = "recording";
       }
+      this.scheduleWrite();
     } catch (error) {
       handleError(error);
     }
@@ -107,26 +121,30 @@ export class PageLifeRecorder {
     else this.scheduleWrite();
   }
 
+  /** The user was cleared: every page's snapshot goes, dead pages' too, and this page records again without them. */
+  forgetUser(): void {
+    this.deps.store.removeAll();
+    this.writeNow();
+  }
+
+  // After the current task, and no sooner than 5 s after the last write.
   private scheduleWrite(): void {
-    if (!this.started || !this.activated || this.leaving) return;
-    const wait = this.lastWriteAt + SNAPSHOT_INTERVAL_MS - Date.now();
-    if (wait <= 0) {
+    if (this.state !== "recording" || this.timer !== null) return;
+    const wait = Math.max(0, this.lastWriteAt + SNAPSHOT_INTERVAL_MS - Date.now());
+    this.timer = setTimeout(() => {
+      this.timer = null;
       this.writeNow();
-    } else if (this.timer === null) {
-      this.timer = setTimeout(() => {
-        this.timer = null;
-        this.writeNow();
-      }, wait);
-    }
+    }, wait);
   }
 
   private writeNow(): void {
-    if (!this.started || !this.activated || this.leaving) return;
+    if (this.state !== "recording") return;
     this.clearTimer();
     this.lastWriteAt = Date.now();
-    void this.holdLock().then((held) => {
+    const lock = this.holdLock();
+    void lock.then((release) => {
       // Left, or stopped, while the lock was being granted.
-      if (!held || !this.started || this.leaving) return;
+      if (!release || this.state !== "recording" || this.lock !== lock) return;
       try {
         this.deps.store.write(this.snapshot());
       } catch (error) {
@@ -136,11 +154,13 @@ export class PageLifeRecorder {
   }
 
   private snapshot(): PageSnapshot {
+    const view = this.eventView ?? this.deps.view();
+    this.eventView = undefined;
     return {
       v: 1,
       pageId: this.deps.pageId,
       session: envelopeForSnapshot(this.deps.envelope()),
-      view: this.deps.view(),
+      view,
       ...(this.lastAction ? { lastAction: this.lastAction } : {}),
       startedAt: this.startedAt,
       lastSeenAt: Date.now(),
@@ -148,49 +168,41 @@ export class PageLifeRecorder {
     };
   }
 
-  // Resolves true once this page holds its lock.
-  private holdLock(): Promise<boolean> {
-    if (this.release) return Promise.resolve(true);
-    if (this.lockRequest) return this.lockRequest;
+  private holdLock(): Promise<(() => void) | null> {
+    if (this.lock) return this.lock;
     const locks = webLocks();
-    if (!locks) return Promise.resolve(false);
-    const request = new Promise<boolean>((granted) => {
-      try {
-        locks
-          .request(
-            this.lockName,
-            () =>
-              new Promise<void>((release) => {
-                this.lockRequest = null;
-                if (!this.started || this.leaving) {
-                  release();
-                  granted(false);
-                  return;
-                }
-                this.release = release;
-                granted(true);
-              })
-          )
-          .catch(() => {
-            this.lockRequest = null;
-            granted(false);
-          });
-      } catch {
-        this.lockRequest = null;
-        granted(false);
-      }
+    if (!locks) return Promise.resolve(null);
+    const lock = new Promise<(() => void) | null>((granted) => {
+      locks
+        .request(
+          this.lockName,
+          () =>
+            new Promise<void>((release) => {
+              if (this.state === "recording") {
+                granted(release);
+              } else {
+                release();
+                granted(null);
+              }
+            })
+        )
+        .catch(() => granted(null));
     });
-    this.lockRequest = request;
-    return request;
+    this.lock = lock;
+    // Not held: the next write asks again.
+    void lock.then((release) => {
+      if (!release && this.lock === lock) this.lock = null;
+    });
+    return lock;
   }
 
   // The snapshot first, then the lock: never a snapshot without its lock.
   private detach(): void {
     this.clearTimer();
     this.deps.store.remove(this.deps.pageId);
-    const release = this.release;
-    this.release = null;
-    release?.();
+    const lock = this.lock;
+    this.lock = null;
+    void lock?.then((release) => release?.());
   }
 
   private clearTimer(): void {
@@ -198,23 +210,29 @@ export class PageLifeRecorder {
     this.timer = null;
   }
 
-  private leave(reason: "beforeunload" | "pagehide"): void {
+  private onBeforeUnload = (): void => {
     try {
-      // A page in the back/forward cache stays left until it's shown again.
-      if (this.leaving !== "pagehide") this.leaving = reason;
+      if (this.state === "recording") this.state = "leaving";
       this.detach();
     } catch (error) {
       handleError(error);
     }
-  }
+  };
 
-  private onBeforeUnload = (): void => this.leave("beforeunload");
-
-  private onPageHide = (): void => this.leave("pagehide");
+  private onPageHide = (): void => {
+    try {
+      if (this.state === "recording" || this.state === "leaving") this.state = "cached";
+      this.detach();
+    } catch (error) {
+      handleError(error);
+    }
+  };
 
   private onPageShow = (event: PageTransitionEvent): void => {
-    if (!event.persisted) return;
-    this.leaving = null;
+    if (!event.persisted || this.state !== "cached") return;
+    this.state = "recording";
+    // Back in this tab: its latest page again.
+    writeTabPage(this.deps.appId, this.deps.pageId);
     this.writeNow();
   };
 

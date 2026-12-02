@@ -251,6 +251,7 @@ describe('SessionState', () => {
       expect(storageMock.removeItem).toHaveBeenCalledWith('gcId');
       expect(storageMock.removeItem).toHaveBeenCalledWith('gcStartTime');
       expect(storageMock.removeItem).toHaveBeenCalledWith('gcLastActivity');
+      expect(storageMock.removeItem).toHaveBeenCalledWith('gcAllowances');
     });
 
     it('resets the in-memory mirrors so a re-init starts clean', () => {
@@ -267,6 +268,51 @@ describe('SessionState', () => {
       storageMock.setItem.mockClear();
       sessionState.setLastActivityMs(1_700_000_000_001);
       expect(storageMock.setItem).toHaveBeenCalledWith('gcLastActivity', String(1_700_000_000_001));
+    });
+  });
+
+  describe('allowances', () => {
+    it('uses up to max per session, then refuses', () => {
+      sessionState.setSessionId('s1');
+      expect(sessionState.allowanceLeft('hangs', 2)).toBe(2);
+      expect(sessionState.useAllowance('hangs', 2)).toBe(true);
+      expect(sessionState.useAllowance('hangs', 2)).toBe(true);
+      expect(sessionState.useAllowance('hangs', 2)).toBe(false);
+      expect(sessionState.allowanceLeft('hangs', 2)).toBe(0);
+      // Each name is counted on its own.
+      expect(sessionState.useAllowance('other', 2)).toBe(true);
+    });
+
+    it('holds across page loads of the same session, and starts again in a new one', () => {
+      sessionState.setSessionId('s1');
+      sessionState.useAllowance('hangs', 2);
+      const nextPage = new SessionState({ storage: new SafeStorage(hostStorage) });
+      expect(nextPage.allowanceLeft('hangs', 2)).toBe(1);
+
+      nextPage.setSessionId('s2');
+      expect(nextPage.allowanceLeft('hangs', 2)).toBe(2);
+    });
+
+    it("keeps this page's count when storage can't be written", () => {
+      const broken: PlatformStorage = {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('quota');
+        },
+        removeItem: () => {},
+      };
+      const state = new SessionState({ storage: new SafeStorage(broken) });
+      state.setSessionId('s1');
+      expect(state.useAllowance('hangs', 1)).toBe(true);
+      expect(state.useAllowance('hangs', 1)).toBe(false);
+    });
+
+    it('ignores a stored record it cannot read', () => {
+      sessionState.setSessionId('s1');
+      hostStorage.setItem('gcAllowances', '{not json');
+      expect(sessionState.allowanceLeft('hangs', 2)).toBe(2);
+      hostStorage.setItem('gcAllowances', JSON.stringify({ sessionId: 's1', used: { hangs: 'many' } }));
+      expect(sessionState.allowanceLeft('hangs', 2)).toBe(2);
     });
   });
 

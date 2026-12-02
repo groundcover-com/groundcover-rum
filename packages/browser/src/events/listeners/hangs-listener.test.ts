@@ -3,9 +3,13 @@ import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
 import type { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import type { BaseEvent } from "@groundcover/rum-core/events/types";
-import { HangsListener, MAX_HANGS_PER_SESSION, POSITION_WAIT_MS } from "./hangs-listener";
+import { SessionState } from "@groundcover/rum-core/session/session-state";
+import { SafeStorage } from "@groundcover/rum-core/common/storage";
+import { msToNs } from "@groundcover/rum-core/common/global";
+import { HangsListener, MAX_HANG_MS, MAX_HANGS_PER_SESSION, POSITION_WAIT_MS, type HangsListenerOptions } from "./hangs-listener";
 import type { LoafEntry, LoafScript } from "../hangs/long-animation-frames";
 import { resetHangThresholdWarningForTests } from "../hangs/hang-threshold";
+import { PageVisibilityTracker } from "../../platform/page-visibility";
 
 // A PerformanceObserver that lists long-animation-frame, so the tests hand
 // the listener frames as the browser would.
@@ -37,6 +41,21 @@ const script = (overrides: Partial<LoafScript> = {}): LoafScript => ({
   ...overrides,
 });
 
+// The options as the SDK wires them: the session's allowance in
+// sessionStorage, and the page's hidden periods.
+let session: SessionState;
+let visibility: PageVisibilityTracker;
+const newSession = (id: string): SessionState => {
+  const state = new SessionState({ storage: new SafeStorage(sessionStorage) });
+  state.setSessionId(id);
+  return state;
+};
+const hangOptions = (): HangsListenerOptions => ({
+  hangsLeft: () => session.allowanceLeft("hangs", MAX_HANGS_PER_SESSION),
+  takeHang: () => session.useAllowance("hangs", MAX_HANGS_PER_SESSION),
+  wasHidden: (start, end) => visibility.wasHiddenBetween(start, end),
+});
+
 const frame = (overrides: Partial<LoafEntry> = {}): LoafEntry => ({
   startTime: 1_000,
   duration: 3_100,
@@ -51,15 +70,15 @@ describe("HangsListener (Long Animation Frames)", () => {
   let config: ConfigManager;
   let addEvent: ReturnType<typeof vi.fn>;
   let fetchStub: ReturnType<typeof vi.fn>;
-  let sessionId: string;
   let listener: HangsListener;
+  let appScript: HTMLScriptElement;
 
   const start = (options: Record<string, unknown> = {}) => {
     config = new ConfigManager();
     config.initialize({ appId: "app", options: { enabledEvents: ["hangs"], ...options } } as never);
     listener = new HangsListener(
       { config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() },
-      { sessionId: () => sessionId }
+      hangOptions()
     );
     listener.initialize();
   };
@@ -90,14 +109,23 @@ describe("HangsListener (Long Animation Frames)", () => {
     Object.defineProperty(globalThis, "PerformanceObserver", { value: FakeObserver, writable: true, configurable: true });
     window.location.href = "https://app.example.com/orders/1234";
     sessionStorage.clear();
-    sessionId = "session-a";
+    session = newSession("session-a");
+    visibility = new PageVisibilityTracker();
+    visibility.start();
     addEvent = vi.fn();
     fetchStub = vi.fn(async () => new Response(BUNDLE, { status: 200, headers: { "content-type": "text/javascript" } }));
     globalThis.fetch = fetchStub as unknown as typeof fetch;
+    // The page loaded its bundle as a script: the SDK may read it.
+    appScript = document.createElement("script");
+    appScript.type = "text/plain";
+    appScript.src = APP_SCRIPT;
+    document.head.appendChild(appScript);
   });
 
   afterEach(() => {
     listener?.destroy();
+    visibility.stop();
+    appScript.remove();
     vi.useRealTimers();
     vi.restoreAllMocks();
     resetHangThresholdWarningForTests();
@@ -113,6 +141,11 @@ describe("HangsListener (Long Animation Frames)", () => {
 
   it("sends a frame over the 2 s default as an AppHang with its position", async () => {
     start();
+    // The machine slept for 10 hours since the page loaded: the performance
+    // clock stood still, the wall clock didn't.
+    const now = performance.timeOrigin + 5_000 + 36_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(performance, "now").mockReturnValue(5_000);
     deliver!([frame()]);
     await settle();
 
@@ -130,8 +163,9 @@ describe("HangsListener (Long Animation Frames)", () => {
       },
     });
     expect(frameOf(hang!)).toEqual({ filename: APP_SCRIPT, function: "applyFilters", lineno: 2, colno: 1 });
-    // When the thread stopped: the page's time origin plus the frame's start.
-    expect(hang!.timestamp).toBe(Math.round((performance.timeOrigin + 1_000) * 1e6));
+    // When the thread stopped, from the wall clock: 4 s before now, not 4 s
+    // after the page's time origin.
+    expect(hang!.timestamp).toBe(msToNs(now - 4_000));
   });
 
   it("doesn't send a frame under the threshold", async () => {
@@ -160,6 +194,13 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(hangs()).toHaveLength(0);
   });
 
+  it("doesn't send a frame longer than 2 minutes", async () => {
+    start();
+    deliver!([frame({ duration: MAX_HANG_MS + 1 })]);
+    await settle();
+    expect(hangs()).toHaveLength(0);
+  });
+
   it("leaves out a hang options.errors.ignore matches", async () => {
     start({ errors: { ignore: ["AppHang"] } });
     deliver!([frame()]);
@@ -174,13 +215,14 @@ describe("HangsListener (Long Animation Frames)", () => {
     listener.destroy();
 
     // The next page of the same session, in the same tab.
+    session = new SessionState({ storage: new SafeStorage(sessionStorage) });
     start();
     deliver!(Array.from({ length: 6 }, () => frame()));
     await settle();
     expect(hangs()).toHaveLength(MAX_HANGS_PER_SESSION);
 
     // A new session starts its own count.
-    sessionId = "session-b";
+    session.setSessionId("session-b");
     deliver!([frame()]);
     await settle();
     expect(hangs()).toHaveLength(MAX_HANGS_PER_SESSION + 1);
@@ -301,7 +343,7 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     config.initialize({ appId: "app", options: { enabledEvents: ["hangs"], ...options } } as never);
     listener = new HangsListener(
       { config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() },
-      { sessionId: () => "session-a" }
+      hangOptions()
     );
     listener.initialize();
   };
@@ -331,11 +373,15 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     vi.spyOn(Date, "now").mockImplementation(() => wall);
     window.location.href = "https://app.example.com/orders/1234";
     sessionStorage.clear();
+    session = newSession("session-a");
+    visibility = new PageVisibilityTracker();
+    visibility.start();
     addEvent = vi.fn();
   });
 
   afterEach(() => {
     listener?.destroy();
+    visibility.stop();
     vi.useRealTimers();
     vi.restoreAllMocks();
     resetHangThresholdWarningForTests();
@@ -364,8 +410,8 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     });
     expect(hang!.attributes!.error_stacktrace).toEqual([]);
     expect(hang!.attributes).not.toHaveProperty("error_metadata.scripts");
-    // When the tick was due: the block had started by then.
-    expect(hang!.timestamp).toBe(Math.round((performance.timeOrigin + 21_000) * 1e6));
+    // When the tick was due, 3 s before it ran: the block had started by then.
+    expect(hang!.timestamp).toBe(msToNs(wall - 3_000));
   });
 
   it("doesn't send a block under the 2 s default", () => {
@@ -397,6 +443,63 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     expect(hangs()).toHaveLength(0);
   });
 
+  it("leaves out the \"Leave page?\" prompt the user answered by staying", () => {
+    start();
+    perf += 500;
+    wall += 500;
+    window.dispatchEvent(new Event("beforeunload"));
+    // The prompt holds the thread for 5 s.
+    perf += 5_000;
+    wall += 5_000;
+    vi.advanceTimersByTime(1_000);
+    expect(hangs()).toHaveLength(0);
+  });
+
+  it("doesn't send a block longer than 2 minutes: the machine slept with both clocks running", () => {
+    start();
+    tick(MAX_HANG_MS + 2_000);
+    expect(hangs()).toHaveLength(0);
+  });
+
+  it("leaves out a block that crossed a hidden period", () => {
+    start();
+    // Hidden and shown again while the thread was held: the tracker sees it
+    // before the late tick runs.
+    vi.spyOn(visibility, "wasHiddenBetween").mockReturnValue(true);
+    tick(4_000);
+    expect(hangs()).toHaveLength(0);
+  });
+
+  it("rests the probe once the session has sent all its hangs, until a new session", () => {
+    start();
+    for (let i = 0; i < MAX_HANGS_PER_SESSION; i++) tick(4_000);
+    expect(hangs()).toHaveLength(MAX_HANGS_PER_SESSION);
+    expect(vi.getTimerCount()).toBe(0);
+
+    listener.wake();
+    expect(vi.getTimerCount()).toBe(0);
+    session.setSessionId("session-b");
+    listener.wake();
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("doesn't start the probe in a session that has sent all its hangs", () => {
+    for (let i = 0; i < MAX_HANGS_PER_SESSION; i++) session.useAllowance("hangs", MAX_HANGS_PER_SESSION);
+    start();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rests while nobody is there, and starts again when the user is back", () => {
+    start();
+    listener.rest();
+    expect(vi.getTimerCount()).toBe(0);
+    tick(4_000);
+    listener.wake();
+    tick(1_000);
+    tick(4_000);
+    expect(hangs()).toHaveLength(1);
+  });
+
   it("stops the probe on destroy()", () => {
     start();
     listener.destroy();
@@ -416,7 +519,7 @@ describe("HangsListener where there are Long Animation Frames", () => {
       config.initialize({ appId: "app", options: { enabledEvents: ["hangs"] } } as never);
       const listener = new HangsListener(
         { config, eventsPool: { addEvent: vi.fn() } as unknown as EventsPool, enricher: new EventEnricher() },
-        { sessionId: () => "session-a" }
+        { hangsLeft: () => MAX_HANGS_PER_SESSION, takeHang: () => true, wasHidden: () => false }
       );
       listener.initialize();
       expect(vi.getTimerCount()).toBe(0);

@@ -204,33 +204,35 @@ describe("EventsPool", () => {
       );
     });
 
-    it("holds a full batch while holdingBatchFlush runs, for the caller's own flush", () => {
+    it("sends what drain adds in the same flush, holding full batches until then", () => {
       const mockEvent = createMockEvent();
 
-      eventsPool.holdingBatchFlush(() => {
-        for (let i = 0; i < 7; i++) eventsPool.addEvent(mockEvent);
+      eventsPool.flush({
+        lifecycle: true,
+        drain: () => {
+          for (let i = 0; i < 7; i++) eventsPool.addEvent(mockEvent);
+        },
       });
-      expect(mockSend).not.toHaveBeenCalled();
-
-      // The caller's lifecycle send carries all of them.
-      eventsPool.flush({ lifecycle: true });
+      // One send carries all of them.
       expect(mockSend).toHaveBeenCalledTimes(1);
       expect(mockSend.mock.calls[0]![0].events).toHaveLength(7);
       expect(mockSend.mock.calls[0]![1]).toEqual({ lifecycle: true });
     });
 
-    it("sends full batches again once holdingBatchFlush returns, even if it threw", () => {
+    it("still sends when drain throws, and sends full batches again after", () => {
       const mockEvent = createMockEvent();
       expect(() =>
-        eventsPool.holdingBatchFlush(() => {
-          eventsPool.holdingBatchFlush(() => eventsPool.addEvent(mockEvent));
-          throw new Error("a drain failed");
+        eventsPool.flush({
+          drain: () => {
+            eventsPool.addEvent(mockEvent);
+            throw new Error("a drain failed");
+          },
         })
       ).not.toThrow();
-      expect(mockSend).not.toHaveBeenCalled();
-
-      for (let i = 0; i < 4; i++) eventsPool.addEvent(mockEvent);
       expect(mockSend).toHaveBeenCalledTimes(1);
+
+      for (let i = 0; i < 5; i++) eventsPool.addEvent(mockEvent);
+      expect(mockSend).toHaveBeenCalledTimes(2);
     });
 
     it("shows each accepted event to its observers, and stops once one is removed", () => {

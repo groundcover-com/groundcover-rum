@@ -58,6 +58,8 @@ describe("inpAttribution", () => {
       source_function: "",
       source_char_position: -1,
       duration_ms: 150,
+      paused_ms: 0,
+      forced_style_and_layout_ms: 0,
     });
   });
 

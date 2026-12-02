@@ -71,14 +71,14 @@
     "tsup": "^8.4.0",
     "typescript": "~5.7.2",
     "typescript-eslint": "^8.22.0",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "web-vitals": "4.2.4"
   },
   "dependencies": {
     "error-stack-parser": "2.1.4",
     "fflate": "0.8.3",
     "@rrweb/packer": "2.1.0",
-    "rrweb": "2.1.0",
-    "web-vitals": "4.2.4"
+    "rrweb": "2.1.0"
   },
   "size-limit": [
     {

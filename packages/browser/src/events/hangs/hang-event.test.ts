@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolvePrivacy } from "@groundcover/rum-core/privacy/config";
-import { bucketDuration, hangAttributes, routeOf, safeInvoker, type HangReport } from "./hang-event";
+import { hangAttributes, routeOf, safeInvoker, scriptSummaries, type HangReport } from "./hang-event";
 
 const MASKED = resolvePrivacy({});
 const ALLOW = resolvePrivacy({ privacy: { level: "allow" } } as never);
@@ -26,16 +26,6 @@ const frameReport = (overrides: Partial<HangReport> = {}): HangReport => {
     ...overrides,
   };
 };
-
-describe("bucketDuration", () => {
-  it("groups by whole seconds, with the ends open", () => {
-    expect(bucketDuration(250)).toBe("<1s");
-    expect(bucketDuration(2_000)).toBe("2s");
-    expect(bucketDuration(2_999)).toBe("2s");
-    expect(bucketDuration(29_999)).toBe("29s");
-    expect(bucketDuration(30_000)).toBe("30s+");
-  });
-});
 
 describe("routeOf", () => {
   it("replaces every path segment that holds a digit", () => {
@@ -150,5 +140,32 @@ describe("hangAttributes", () => {
       error_metadata: { detector: "timer-gap", precision_ms: 1_000, hang_duration_ms: 2_400 },
     });
     expect(attributes.error_metadata).not.toHaveProperty("scripts");
+  });
+});
+
+describe("scriptSummaries", () => {
+  it("keeps the longest scripts, with their timings, as hangs and INP send them", () => {
+    const summaries = scriptSummaries(
+      [
+        { duration: 10, invoker: "a" },
+        { duration: 300.4, invoker: "b", pauseDuration: 100.2, forcedStyleAndLayoutDuration: 20.7, sourceCharPosition: 9 },
+        { duration: 50, invoker: "c" },
+      ],
+      2,
+      MASKED
+    );
+    expect(summaries).toEqual([
+      {
+        invoker: "b",
+        invoker_type: "",
+        source_url: "",
+        source_function: "",
+        source_char_position: 9,
+        duration_ms: 300,
+        paused_ms: 100,
+        forced_style_and_layout_ms: 21,
+      },
+      expect.objectContaining({ invoker: "c", duration_ms: 50, paused_ms: 0, source_char_position: -1 }),
+    ]);
   });
 });
