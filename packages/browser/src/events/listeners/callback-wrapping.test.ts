@@ -181,6 +181,53 @@ describe("callback wrapping (errors the browser hides)", () => {
     });
   });
 
+  describe("where the browser has Long Animation Frames", () => {
+    // Those entries credit the function the browser called, so a wrapper would
+    // make every hang point at the SDK. Chromium shows these errors in full.
+    let savedObserver: PropertyDescriptor | undefined;
+    beforeEach(() => {
+      savedObserver = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
+      Object.defineProperty(globalThis, "PerformanceObserver", {
+        value: class {
+          static supportedEntryTypes = ["longtask", "long-animation-frame", "event"];
+          observe() {}
+          disconnect() {}
+        },
+        writable: true,
+        configurable: true,
+      });
+    });
+    afterEach(() => {
+      if (savedObserver) Object.defineProperty(globalThis, "PerformanceObserver", savedObserver);
+      else delete (globalThis as Record<string, unknown>).PerformanceObserver;
+    });
+
+    it("hands the host the app's own callbacks and leaves addEventListener alone", () => {
+      const before = EventTarget.prototype.addEventListener;
+      const callback = () => undefined;
+      init();
+
+      setTimeout(callback, HELD);
+      setInterval(callback, HELD);
+      requestAnimationFrame(callback);
+
+      expect(held).toEqual([callback, callback, callback]);
+      expect(globalThis.setTimeout).toBe(hostSetTimeout);
+      expect(globalThis.reportError).toBe(hostReportError);
+      expect(EventTarget.prototype.addEventListener).toBe(before);
+    });
+
+    it("still reports an error the browser shows in full", () => {
+      init();
+      const error = new Error("shown in full");
+      window.dispatchEvent(new ErrorEvent("error", { error, message: "Uncaught Error: shown in full" }));
+
+      const [event, ...rest] = exceptions();
+      expect(rest).toHaveLength(0);
+      expect(event!.attributes).toMatchObject({ error_type: "Error", error_message: "shown in full" });
+    });
+  });
+
   describe.each(SCHEDULERS)("%s", (_name, schedule) => {
     it("reports the error its callback threw for the hidden 'Script error.' that follows", () => {
       init();
