@@ -192,19 +192,21 @@ test.describe("RUM SDK | Main-thread hangs", () => {
   });
 
   test("leaving while the position is read still sends the hang", async ({ page }) => {
-    // Routing turns the HTTP cache off, so the SDK's read reaches the network,
-    // where it's held until the page is gone.
-    let bundleRequests = 0;
-    let releaseRead: () => void = () => {};
-    const readHeld = new Promise<void>((resolve) => {
-      releaseRead = resolve;
-    });
-    await page.route(BUNDLE, async (route) => {
-      bundleRequests += 1;
-      if (bundleRequests === 1) return route.continue();
-      await readHeld;
-      await route.abort().catch(() => {});
-    });
+    // The SDK's read of its script is held for good by a fetch wrapper set up
+    // before the SDK starts (the SDK reads with the fetch it found then). Not
+    // with page.route: a routed page can lose its last send, as it's left,
+    // when that send needs a new CORS preflight.
+    await page.addInitScript((bundle) => {
+      const pageFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (new RegExp(bundle).test(url)) {
+          (window as unknown as { __gcReadStarted?: boolean }).__gcReadStarted = true;
+          return new Promise<Response>(() => {});
+        }
+        return pageFetch(input, init);
+      };
+    }, BUNDLE.source);
     // A batch the leave can't fill: the hang drained as the page goes must ride
     // the leave's own send. One that fills a batch then is sent on its own and
     // may not finish (an accepted loss, see flushOnHide).
@@ -212,14 +214,17 @@ test.describe("RUM SDK | Main-thread hangs", () => {
     test.skip(!(await hasLongAnimationFrames(page)), "the position read needs Long Animation Frames (Chromium)");
 
     await page.locator("#hang-3s").click();
-    await expect.poll(() => bundleRequests, { message: "the SDK should start reading the script" }).toBe(2);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __gcReadStarted?: boolean }).__gcReadStarted === true), {
+        message: "the SDK should start reading the script",
+      })
+      .toBe(true);
     expect(hangs(collector), "the hang waits for its position").toHaveLength(0);
 
     await page.goto("about:blank");
 
     const [hang] = await waitForHangs(collector);
     expect(hang!.attributes).toMatchObject({ "error_metadata.position": "none" });
-    releaseRead();
   });
 
   test("an alert() held open for 3 s isn't a hang", async ({ page }) => {
