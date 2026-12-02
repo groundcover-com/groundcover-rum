@@ -4,7 +4,6 @@ import { msToNs } from "@groundcover/rum-core/common/global";
 import { isIgnoredError } from "@groundcover/rum-core/events/errors/ignore-errors";
 import { APP_HANG, hangMessage } from "@groundcover/rum-core/events/errors/hang";
 import type { EnrichedEvent } from "@groundcover/rum-core/events/types";
-import type { ListenerDeps } from "@groundcover/rum-core/events/listeners/base-listener";
 import type { SDKOptions } from "../../config/types";
 import { resolveHangThresholdMs } from "../hangs/hang-threshold";
 import {
@@ -17,7 +16,7 @@ import {
 import { positionFromEntry, ScriptPositions, type ScriptPosition } from "../hangs/script-positions";
 import { hangAttributes, routeOf, type HangReport } from "../hangs/hang-event";
 import { DialogPauses } from "../hangs/dialog-pauses";
-import { PROBE_INTERVAL_MS, PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
+import { PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
 
 /** How long a hang waits for its position before it's sent without one. */
 export const POSITION_WAIT_MS = 3_000;
@@ -28,11 +27,6 @@ export const POSITION_WAIT_MS = 3_000;
  */
 export const MAX_HANG_MS = 120_000;
 
-export interface HangsListenerOptions {
-  /** Whether the page wasn't visible at any time from `start` to `end` (performance.now() ms). */
-  wasHidden: (start: number, end: number) => boolean;
-}
-
 // Main-thread hangs, sent as `AppHang` exceptions. Where the browser has Long
 // Animation Frames (Chrome, Edge), each frame whose code kept the thread
 // busy for at least `options.hangThresholdMs` is one hang, credited to the
@@ -42,23 +36,18 @@ export interface HangsListenerOptions {
 // The probe rests while nobody is there (`rest()`, after the session's idle
 // timeout), and starts again on `wake()`: the user is back.
 export class HangsListener extends BaseListener {
-  private readonly options: HangsListenerOptions;
   private readonly positions = new ScriptPositions();
   private readonly dialogs = new DialogPauses();
-  // Hangs waiting for their position: each sends itself, with what it has, when called.
-  private readonly pending = new Set<(position: ScriptPosition | null) => void>();
+  private threshold = 0;
   private stopObserving: (() => void) | null = null;
   private probe: TimerGapProbe | null = null;
   private resting = false;
   private active = false;
 
-  constructor(deps: ListenerDeps, options: HangsListenerOptions) {
-    super(deps);
-    this.options = options;
-  }
-
   initialize(): void {
     this.active = true;
+    const options = this.config.getConfig()?.options as Partial<SDKOptions> | undefined;
+    this.threshold = resolveHangThresholdMs(options?.hangThresholdMs);
     this.dialogs.start();
     this.stopObserving = observeLongAnimationFrames((entries) => {
       for (const entry of entries) this.handleEvent(entry);
@@ -77,8 +66,6 @@ export class HangsListener extends BaseListener {
     this.probe?.stop();
     this.probe = null;
     this.dialogs.stop();
-    // Inactive: each one only clears its timer.
-    for (const settle of [...this.pending]) settle(null);
   }
 
   /** Nobody has been here for the session's idle timeout: the probe stops. */
@@ -103,8 +90,7 @@ export class HangsListener extends BaseListener {
     if (!this.active) return;
     try {
       // Most frames are far under the threshold: nothing else to work out.
-      const threshold = this.thresholdMs();
-      if (!(entry.duration >= threshold)) return;
+      if (!(entry.duration >= this.threshold)) return;
       const end = entry.startTime + entry.duration;
       // Time in alert() and the like isn't the app hanging. The frame should
       // count it, but not every Chrome build does, so the SDK's own record of
@@ -112,7 +98,7 @@ export class HangsListener extends BaseListener {
       const dialogMs = this.dialogs.overlapMs(entry.startTime, end);
       const paused = pausedMs(entry);
       const blocked = blockedMs(entry, dialogMs, paused);
-      if (!this.isHang(blocked, threshold, entry.startTime, end)) return;
+      if (!isHang(blocked, this.threshold)) return;
       this.report({
         detector: "long-animation-frame",
         startedAtMs: epochMs(entry.startTime),
@@ -134,10 +120,8 @@ export class HangsListener extends BaseListener {
     try {
       // A dialog open for part of the gap is the user reading it.
       const blocked = gap.lateMs - this.dialogs.overlapMs(gap.dueAtMs, gap.ranAtMs);
-      // The probe can't measure under its interval, so a lower threshold acts
-      // as that. The block began no earlier than the tick was scheduled.
-      const threshold = Math.max(this.thresholdMs(), PROBE_PRECISION_MS);
-      if (!this.isHang(blocked, threshold, gap.dueAtMs - PROBE_INTERVAL_MS, gap.ranAtMs)) return;
+      // The probe can't measure under its interval, so a lower threshold acts as that.
+      if (!isHang(blocked, Math.max(this.threshold, PROBE_PRECISION_MS))) return;
       this.report({
         detector: "timer-gap",
         startedAtMs: epochMs(gap.dueAtMs),
@@ -148,26 +132,6 @@ export class HangsListener extends BaseListener {
       handleError(error);
     }
   };
-
-  /**
-   * Sends the hangs still waiting for their position, without one. Called
-   * before the SDK's last send as the page is hidden or left, and before the
-   * session changes.
-   */
-  flushPending(): void {
-    for (const settle of [...this.pending]) settle(null);
-  }
-
-  private thresholdMs(): number {
-    const options = this.config.getConfig()?.options as Partial<SDKOptions> | undefined;
-    return resolveHangThresholdMs(options?.hangThresholdMs);
-  }
-
-  // The one rule for both detectors. Work a background tab did isn't a hang
-  // anyone saw.
-  private isHang(blocked: number, threshold: number, start: number, end: number): boolean {
-    return blocked >= threshold && blocked <= MAX_HANG_MS && !this.options.wasHidden(start, end);
-  }
 
   private report(report: HangReport): void {
     const message = hangMessage(report.blockedMs);
@@ -184,9 +148,10 @@ export class HangsListener extends BaseListener {
       return;
     }
 
-    const timer = setTimeout(() => settle(null), POSITION_WAIT_MS);
+    let done = false;
     const settle = (position: ScriptPosition | null): void => {
-      if (!this.pending.delete(settle)) return;
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       if (!this.active) return;
       try {
@@ -195,7 +160,7 @@ export class HangsListener extends BaseListener {
         handleError(error);
       }
     };
-    this.pending.add(settle);
+    const timer = setTimeout(() => settle(null), POSITION_WAIT_MS);
     void this.positions.lookup(script).then(settle, () => settle(null));
   }
 
@@ -217,6 +182,11 @@ export class HangsListener extends BaseListener {
       handleError(error);
     }
   }
+}
+
+// The one rule for both detectors.
+function isHang(blocked: number, threshold: number): boolean {
+  return blocked >= threshold && blocked <= MAX_HANG_MS;
 }
 
 // A performance-timeline time as ms since the epoch, from the wall clock now.

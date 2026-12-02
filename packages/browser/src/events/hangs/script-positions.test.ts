@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isSdkRequestInit } from "../../common/sdk-request";
 import { positionAt, positionFromEntry, ScriptPositions } from "./script-positions";
 
 describe("positionAt", () => {
@@ -53,7 +52,6 @@ describe("ScriptPositions", () => {
   let fetchStub: ReturnType<typeof vi.fn>;
   let body: string;
   let contentType: string;
-  let appScript: HTMLScriptElement;
 
   beforeEach(() => {
     window.location.href = "https://app.example.com/checkout?step=2#top";
@@ -61,31 +59,12 @@ describe("ScriptPositions", () => {
     contentType = "application/javascript";
     fetchStub = vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": contentType } }));
     globalThis.fetch = fetchStub as unknown as typeof fetch;
-    // The page loaded its bundle with a <script src>.
-    appScript = document.createElement("script");
-    appScript.type = "text/plain";
-    appScript.src = APP_SCRIPT;
-    document.head.appendChild(appScript);
   });
 
   afterEach(() => {
     globalThis.fetch = savedFetch;
-    appScript.remove();
     vi.restoreAllMocks();
   });
-
-  // A response whose body arrives in these chunks, counting how many were read.
-  const streamed = (chunks: string[]) => {
-    let pulled = 0;
-    const encoder = new TextEncoder();
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (pulled === chunks.length) return controller.close();
-        controller.enqueue(encoder.encode(chunks[pulled++]!));
-      },
-    });
-    return { response: new Response(stream, { headers: { "content-type": contentType } }), pulled: () => pulled };
-  };
 
   const script = (overrides: Record<string, unknown> = {}) => ({
     sourceURL: APP_SCRIPT,
@@ -99,8 +78,6 @@ describe("ScriptPositions", () => {
     const [url, init] = fetchStub.mock.calls[0]!;
     expect(url).toBe("https://app.example.com/assets/index-3f9a.js");
     expect(init).toMatchObject({ cache: "force-cache", credentials: "same-origin" });
-    // Marked as the SDK's own, so the network listener neither reports nor traces it.
-    expect(isSdkRequestInit(init)).toBe(true);
   });
 
   it("reads each position once per page", async () => {
@@ -110,27 +87,6 @@ describe("ScriptPositions", () => {
     expect(fetchStub).toHaveBeenCalledTimes(1);
     await expect(positions.lookup(script({ sourceCharPosition: 2 }))).resolves.toMatchObject({ lineno: 1, colno: 3 });
     expect(fetchStub).toHaveBeenCalledTimes(2);
-  });
-
-  it("reads only as far as the offset", async () => {
-    const body = streamed(["line one\nconst f", " = () => {};\n", "more();\n"]);
-    fetchStub.mockResolvedValueOnce(body.response);
-    await expect(new ScriptPositions().lookup(script())).resolves.toMatchObject({ lineno: 2, colno: 7 });
-    expect(body.pulled()).toBeLessThan(3);
-  });
-
-  it("counts lines across chunk edges", async () => {
-    // A newline ends the first chunk, and the offset is the next chunk's first character.
-    fetchStub.mockResolvedValueOnce(streamed(["ab\n", "cd\n", "ef"]).response);
-    await expect(new ScriptPositions().lookup(script({ sourceCharPosition: 6 }))).resolves.toMatchObject({
-      lineno: 3,
-      colno: 1,
-    });
-    fetchStub.mockResolvedValueOnce(streamed(["ab\n", "cd\n", "ef"]).response);
-    await expect(new ScriptPositions().lookup(script({ sourceCharPosition: 5 }))).resolves.toMatchObject({
-      lineno: 2,
-      colno: 3,
-    });
   });
 
   it("reads with the fetch the page had when the SDK started, not a wrapper added later", async () => {
@@ -143,26 +99,6 @@ describe("ScriptPositions", () => {
     expect(fetchStub).toHaveBeenCalledTimes(1);
   });
 
-  it("reads a script the browser fetched as one, such as a module import", async () => {
-    appScript.remove();
-    const chunk = "https://app.example.com/assets/route-77c1.js";
-    vi.spyOn(performance, "getEntriesByName").mockImplementation((name) =>
-      name === chunk ? ([{ initiatorType: "script" }] as unknown as PerformanceEntryList) : []
-    );
-    const positions = new ScriptPositions();
-    expect(positions.canRead(script({ sourceURL: chunk }))).toBe(true);
-    expect(positions.canRead(script())).toBe(false);
-  });
-
-  it("doesn't read a same-origin URL only the app fetched", () => {
-    appScript.remove();
-    vi.spyOn(performance, "getEntriesByName").mockReturnValue([
-      { initiatorType: "fetch" },
-      { initiatorType: "xmlhttprequest" },
-    ] as unknown as PerformanceEntryList);
-    expect(new ScriptPositions().canRead(script())).toBe(false);
-  });
-
   it("doesn't read a cross-origin script", async () => {
     const positions = new ScriptPositions();
     const crossOrigin = script({ sourceURL: "https://cdn.example.net/widget.js" });
@@ -172,6 +108,9 @@ describe("ScriptPositions", () => {
   });
 
   it("doesn't read the page itself, whose inline scripts count offsets from their own start", () => {
+    vi.spyOn(performance, "getEntriesByType").mockReturnValue([
+      { name: "https://app.example.com/checkout?step=2#top" },
+    ] as unknown as PerformanceEntryList);
     const positions = new ScriptPositions();
     expect(positions.canRead(script({ sourceURL: "https://app.example.com/checkout?step=2" }))).toBe(false);
     // Nor the page the app was loaded as, after a route change.

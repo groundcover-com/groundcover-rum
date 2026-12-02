@@ -43,12 +43,7 @@ export class PerformanceListener extends BaseListener {
       performance_metric_navigation_type: metric.navigationType || "",
     };
     if (metric.name === "INP" && "attribution" in metric) {
-      try {
-        event.performance_metric_attribution = inpAttribution(metric.attribution, this.config.getPrivacy());
-      } catch (error) {
-        // The metric still goes, without what caused it.
-        handleError(error);
-      }
+      event.performance_metric_attribution = inpAttribution(metric.attribution);
     }
 
     return this.enricher.enrich({

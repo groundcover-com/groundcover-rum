@@ -268,46 +268,22 @@ describe("drainNativeCrashReports", () => {
   });
 
   it("settles without hanging when the API key is missing", async () => {
-    // Transporter.send returns WITHOUT invoking sendBatch here, so the delivery
-    // promise never resolves on its own — the deadline has to rescue the drain.
-    vi.useFakeTimers();
-    try {
-      const config = new ConfigManager();
-      config.initialize({
-        dsn: "ingest.example",
-        apiKey: "",
-        cluster: "c",
-        environment: "e",
-        appId: "a",
-      } as SDKConfigInput);
-      const native = nativeStub([record()]);
+    // Transporter.send returns WITHOUT invoking sendBatch here: nothing was
+    // sent, so nothing is acked.
+    const config = new ConfigManager();
+    config.initialize({
+      dsn: "ingest.example",
+      apiKey: "",
+      cluster: "c",
+      environment: "e",
+      appId: "a",
+    } as SDKConfigInput);
+    const native = nativeStub([record()]);
 
-      const pending = drain(native, config);
-      await vi.advanceTimersByTimeAsync(40_000);
-      await pending;
+    await drain(native, config);
 
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(native.clearPendingCrashReports).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("leaves no delivery-deadline timer queued once a report lands", async () => {
-    // The 35s deadline only rescues a send that never reports its verdict; when delivery
-    // wins the race it must be cleared, or a sequential drain strands one live callback per
-    // record through teardown and re-init.
-    vi.useFakeTimers();
-    try {
-      const native = nativeStub([record()]);
-
-      await drain(native);
-
-      // Delivery resolved on a microtask; nothing should still be waiting on the clock.
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(native.clearPendingCrashReports).not.toHaveBeenCalled();
   });
 
   it("leaves out a crash options.errors.ignore matches, and acks it so it does not retry forever", async () => {

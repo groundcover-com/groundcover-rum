@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetHangThresholdWarningForTests, resolveHangThresholdMs } from "./hang-threshold";
+import { resolveHangThresholdMs } from "./hang-threshold";
 
 describe("resolveHangThresholdMs", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    resetHangThresholdWarningForTests();
   });
 
   it("defaults to 2000 ms when omitted, without a warning", () => {
@@ -27,13 +26,4 @@ describe("resolveHangThresholdMs", () => {
     }
   );
 
-  it("warns once per bad value, not on every read", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    resolveHangThresholdMs(10);
-    resolveHangThresholdMs(10);
-    resolveHangThresholdMs(10);
-    expect(warn).toHaveBeenCalledTimes(1);
-    resolveHangThresholdMs(20);
-    expect(warn).toHaveBeenCalledTimes(2);
-  });
 });

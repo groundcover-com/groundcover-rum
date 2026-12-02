@@ -148,12 +148,7 @@ export class InstrumentationManager {
         // emits on user input / DOM changes) — captured before beforeRotate
         // stops the listener, so the recording resumes under the new id.
         captureRotationContext: () => this.isReplayRecording(),
-        // What listeners hold back goes out under the old id first: a hang
-        // waiting for its position happened in that session.
-        beforeRotate: () => {
-          this.drainPending();
-          this.stopReplayListener();
-        },
+        beforeRotate: () => this.stopReplayListener(),
         afterRotate: (wasReplayActive) => this.syncReplayState(wasReplayActive),
         // Revive a paused-but-desired recording only on presence (a dom.event
         // or raw input) — never on absence or background traffic, so an
@@ -229,6 +224,14 @@ export class InstrumentationManager {
       actualEnabledEvents.push("exceptions");
     }
 
+    // Before network: the hang script reader keeps the page's own fetch, not
+    // the SDK's wrapper, so its reads are neither reported nor traced.
+    if (enabled("hangs")) {
+      this.hangsListener = new HangsListener(this.listenerDeps());
+      this.hangsListener.initialize();
+      actualEnabledEvents.push("hangs");
+    }
+
     if (enabled("network")) {
       this.networkEventsListener = new NetworkEventsListener(this.listenerDeps());
       this.networkEventsListener.initialize();
@@ -239,14 +242,6 @@ export class InstrumentationManager {
       this.performanceListener = new PerformanceListener(this.listenerDeps());
       this.performanceListener.initialize();
       actualEnabledEvents.push("performance");
-    }
-
-    if (enabled("hangs")) {
-      this.hangsListener = new HangsListener(this.listenerDeps(), {
-        wasHidden: (start, end) => this.pageVisibility.wasHiddenBetween(start, end),
-      });
-      this.hangsListener.initialize();
-      actualEnabledEvents.push("hangs");
     }
 
     // we always initialize the navigation listener, even if it's not enabled, so we can track navigations manually
@@ -383,20 +378,10 @@ export class InstrumentationManager {
     this.stopReplayListener();
   }
 
-  // Puts into the pool, now, what listeners still hold back: replay frames
-  // scheduled for a batch of their own, and hangs waiting for their script
-  // position (without it). For a send that must carry them: the page hidden or
-  // left, or the session about to change, so nothing lands under the new id.
-  // Each guarded on its own: one failing must not cost the other.
-  drainPending(): void {
-    const drains = [() => this.sessionReplayListener?.flushPendingSync(), () => this.hangsListener?.flushPending()];
-    for (const drain of drains) {
-      try {
-        drain();
-      } catch (error) {
-        handleError(error);
-      }
-    }
+  // Sync-drain any pending scheduled replay batch into EventsPool — used by
+  // setSessionId so a not-yet-fired pack/flush can't land under the new id.
+  flushPendingReplay(): void {
+    this.sessionReplayListener?.flushPendingSync();
   }
 
   // Reconcile actual recording state with desired state, given a presence

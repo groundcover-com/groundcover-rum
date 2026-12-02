@@ -77,11 +77,9 @@ export function crashHelpers(current: () => Collector) {
       {
         key: APP_PREFIX + pageId,
         snapshot: {
-          v: 1,
           pageId,
           session: { session_id: "seeded-session", session_start_time: 1, user: {} },
           view: { path: "/", url: "http://localhost/", title: "Seeded" },
-          startedAt: Date.now() - 60_000,
           lastSeenAt: Date.now() - 5_000,
           visible: true,
           ...overrides,

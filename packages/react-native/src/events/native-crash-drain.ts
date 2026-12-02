@@ -18,7 +18,7 @@ import type { RNEventType } from "./rn-event-types";
 import type { GroundcoverNativeModule, PendingCrashRecord, PendingJsFatal } from "../platform/native-types";
 import { clearPendingCrashReports, readPendingCrashReports } from "../platform/native-bridge";
 import type { SessionSnapshot } from "../platform/session-snapshot";
-import { createRnBatchSender, RN_SEND_TIMEOUT_MS } from "../internal/rn-batch-sender";
+import { createRnBatchSender } from "../internal/rn-batch-sender";
 // The shared reporter, not a private copy. Every one of this module's three catch sites is
 // somewhere a second throw costs records — the loop abandons the ones queued behind it, the outer
 // `.catch` becomes an unhandled rejection. Uniform on purpose: one wrapped site and two bare ones
@@ -36,14 +36,6 @@ import { reportSafely } from "../internal/report-safely";
 // At-least-once: native keeps a record until JS confirms the POST, and `crash_report_id`
 // is stable across redeliveries, so a duplicate can be recognised. Losing a fatal is far
 // worse than reporting it twice.
-
-// Upper bound on waiting for one report's delivery verdict, behind the sender's own timeout.
-// DERIVED from the request timeout rather than restated, so the ordering holds by construction.
-// It has to stay LONGER: if this fires first, the send resolves `false` while the request is
-// still in flight, the record is left un-acked, and a report that actually succeeded is
-// redelivered on the next launch. As a literal that invariant would live only in this comment,
-// and break silently the first time somebody raised the timeout for slow networks.
-const DELIVERY_DEADLINE_MS = RN_SEND_TIMEOUT_MS + 5_000;
 
 // One drain per JS runtime. A re-init (fast refresh constructs a replacement
 // manager) must not start a second pass while the first's requests are still in
@@ -123,7 +115,11 @@ async function reportOne(record: PendingCrashRecord | PendingJsFatal, deps: Drai
   if ("jsFatalId" in record) {
     const events = record.events.filter(isUsableEvent) as BaseEvent[];
     if (!events.length) return true;
-    return sendUnderSnapshot({ deps, sessionAttributes, events });
+    return sendConfirmed({
+      config: deps.config,
+      sendBatch: createRnBatchSender(),
+      batch: { sessionAttributes: sessionAttributes as never, events },
+    });
   }
 
   // A local enricher so the crash-time screen is stamped nested (like every
@@ -167,7 +163,11 @@ async function reportOne(record: PendingCrashRecord | PendingJsFatal, deps: Drai
   const hooked = applyHooksOutsidePool(event, deps.config.getConfig()?.options as never, reportSafely);
   if (!hooked) return true;
 
-  return sendUnderSnapshot({ deps, sessionAttributes, events: [hooked] });
+  return sendConfirmed({
+    config: deps.config,
+    sendBatch: createRnBatchSender(),
+    batch: { sessionAttributes: sessionAttributes as never, events: [hooked] },
+  });
 }
 
 /**
@@ -242,26 +242,6 @@ function buildAttributes(
       crash_report_id: record.id,
     },
   };
-}
-
-/**
- * Sends one batch under the CRASHED session's envelope and reports whether it
- * actually landed: a 2xx (see core's sendConfirmed).
- */
-async function sendUnderSnapshot(args: {
-  deps: DrainDeps;
-  sessionAttributes: Record<string, unknown>;
-  events: Array<ReturnType<EventEnricher["enrich"]>>;
-}): Promise<boolean> {
-  return sendConfirmed({
-    config: args.deps.config,
-    sendBatch: createRnBatchSender(),
-    // The crashed session's envelope, verbatim — never the current one's.
-    batch: { sessionAttributes: args.sessionAttributes as never, events: args.events },
-    // Inline encode: RN has no worker, and this path should not wait on one.
-    lifecycle: true,
-    deadlineMs: DELIVERY_DEADLINE_MS,
-  });
 }
 
 function parseSnapshot(json: string | null | undefined): SessionSnapshot | null {

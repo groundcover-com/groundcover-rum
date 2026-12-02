@@ -52,23 +52,20 @@ export function applyHooksOutsidePool<TEvent extends BaseEvent>(
 
 /**
  * Sends one batch and resolves whether the collector accepted it: a 2xx.
- * False when nothing was sent (no config, no API key), on a network error, on
- * any other status, and after `deadlineMs`, which bounds a sender that has no
- * timeout of its own. The transporter is fire-and-forget and counts any answer
- * as sent, so the sender is watched here instead.
+ * False when nothing was sent (no config, no API key), on a network error, or
+ * on any other status. The transporter is fire-and-forget and counts any
+ * answer as sent, so the sender is watched here instead.
  */
 export async function sendConfirmed<TType extends string>(args: {
   config: ConfigManager;
   sendBatch: BatchSender;
   batch: Batch<TType>;
-  lifecycle?: boolean;
-  deadlineMs: number;
 }): Promise<boolean> {
   let outcome = null as Promise<boolean> | null;
   const transporter = new Transporter({
     config: args.config,
-    sendBatch: (endpoint, request, options) => {
-      const sent = options ? args.sendBatch(endpoint, request, options) : args.sendBatch(endpoint, request);
+    sendBatch: (endpoint, request) => {
+      const sent = args.sendBatch(endpoint, request);
       outcome = sent.then(
         (response) => (response as { ok?: unknown } | null | undefined)?.ok === true,
         () => false
@@ -76,19 +73,6 @@ export async function sendConfirmed<TType extends string>(args: {
       return sent;
     },
   });
-  await transporter.send(args.batch, { lifecycle: args.lifecycle });
-  if (!outcome) return false;
-
-  let deadline: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      outcome,
-      new Promise<boolean>((resolve) => {
-        deadline = setTimeout(() => resolve(false), args.deadlineMs);
-      }),
-    ]);
-  } finally {
-    // Cleared the moment delivery wins: a drain sends one report after another.
-    if (deadline) clearTimeout(deadline);
-  }
+  await transporter.send(args.batch);
+  return outcome ?? false;
 }

@@ -68,23 +68,15 @@ describe("sendConfirmed", () => {
     }) as unknown as ConfigManager;
   const batch = { sessionAttributes: { session_id: "dead" }, events: [crash()] } as never;
 
-  afterEach(() => vi.useRealTimers());
-
   it("is true when the collector accepts it", async () => {
     const sendBatch = vi.fn(async () => ({ ok: true, status: 200 }));
-    await expect(sendConfirmed({ config: config(), sendBatch, batch, deadlineMs: 1_000 })).resolves.toBe(true);
+    await expect(sendConfirmed({ config: config(), sendBatch, batch })).resolves.toBe(true);
     expect(sendBatch).toHaveBeenCalledWith("https://collector.example.com/json/rum", expect.anything());
-  });
-
-  it("passes a lifecycle send on to the sender", async () => {
-    const sendBatch = vi.fn(async () => ({ ok: true }));
-    await sendConfirmed({ config: config(), sendBatch, batch, lifecycle: true, deadlineMs: 1_000 });
-    expect(sendBatch).toHaveBeenCalledWith(expect.any(String), expect.anything(), { lifecycle: true });
   });
 
   it("is false on another status, or a network error", async () => {
     await expect(
-      sendConfirmed({ config: config(), sendBatch: async () => ({ ok: false, status: 500 }), batch, deadlineMs: 1_000 })
+      sendConfirmed({ config: config(), sendBatch: async () => ({ ok: false, status: 500 }), batch })
     ).resolves.toBe(false);
     await expect(
       sendConfirmed({
@@ -93,26 +85,14 @@ describe("sendConfirmed", () => {
           throw new TypeError("Failed to fetch");
         },
         batch,
-        deadlineMs: 1_000,
       })
     ).resolves.toBe(false);
   });
 
   it("is false at once when nothing was sent: no API key", async () => {
-    vi.useFakeTimers();
     const sendBatch = vi.fn(async () => ({ ok: true }));
-    await expect(sendConfirmed({ config: config(""), sendBatch, batch, deadlineMs: 60_000 })).resolves.toBe(false);
+    await expect(sendConfirmed({ config: config(""), sendBatch, batch })).resolves.toBe(false);
     expect(sendBatch).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("is false after the deadline when the sender never answers, and leaves no timer once settled", async () => {
-    vi.useFakeTimers();
-    const pending = sendConfirmed({ config: config(), sendBatch: () => new Promise(() => {}), batch, deadlineMs: 5_000 });
-    await vi.advanceTimersByTimeAsync(5_000);
-    await expect(pending).resolves.toBe(false);
-
-    await sendConfirmed({ config: config(), sendBatch: async () => ({ ok: true }), batch, deadlineMs: 5_000 });
-    expect(vi.getTimerCount()).toBe(0);
-  });
 });

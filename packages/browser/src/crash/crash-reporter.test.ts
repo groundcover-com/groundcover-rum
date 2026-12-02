@@ -6,18 +6,16 @@ import type { BatchRequest } from "@groundcover/rum-core/transporter/transporter
 import { FakeLockManager, installFakeLocks, settleLocks } from "../test-utils/fake-locks";
 import { CrashReporter, PAGE_CRASH } from "./crash-reporter";
 import { MAX_SNAPSHOT_AGE_MS, PageSnapshotStore, type PageSnapshot } from "./page-snapshot-store";
-import { pageLockName, tabPageKey } from "./page-liveness";
+import { pageLockName } from "./page-liveness";
 
 const APP = "app-a";
 const NOW = 1_700_000_000_000;
 const VIEW = { path: "/checkout", url: "https://app.example.com/checkout", title: "Checkout" };
 
 const dead = (pageId: string, overrides: Partial<PageSnapshot> = {}): PageSnapshot => ({
-  v: 1,
   pageId,
   session: { session_id: "dead-session", session_start_time: 5, user: { id: "u-1" }, "service.name": APP },
   view: VIEW,
-  startedAt: NOW - 60_000,
   lastSeenAt: NOW - 10_000,
   visible: true,
   ...overrides,
@@ -41,7 +39,7 @@ describe("CrashReporter", () => {
     return { ok: status >= 200 && status < 300, status } as Response;
   });
 
-  const reporter = (options: Record<string, unknown> = {}, pageId = "this-page") => {
+  const reporter = (options: Record<string, unknown> = {}) => {
     const config = new ConfigManager();
     config.initialize({
       appId: APP,
@@ -50,7 +48,7 @@ describe("CrashReporter", () => {
       cluster: "c",
       options: { enabledEvents: ["crashes"], ...options },
     } as never);
-    return new CrashReporter({ appId: APP, pageId, config, idGenerator: new RandomIdGenerator(), store, sendBatch });
+    return new CrashReporter({ appId: APP, config, idGenerator: new RandomIdGenerator(), store, sendBatch });
   };
 
   const run = async (crashReporter = reporter()) => {
@@ -63,7 +61,6 @@ describe("CrashReporter", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);
     localStorage.clear();
-    sessionStorage.clear();
     locks = new FakeLockManager();
     uninstall = installFakeLocks(locks);
     store = new PageSnapshotStore(APP);
@@ -100,10 +97,7 @@ describe("CrashReporter", () => {
         location: VIEW,
         "error_metadata.fatal": true,
         "error_metadata.detector": "next-load",
-        "error_metadata.found_by": "later-visit",
         "error_metadata.crash_report_id": "p1",
-        "error_metadata.page_started_at": NOW - 60_000,
-        "error_metadata.last_seen_at": NOW - 10_000,
       },
     });
     expect(Object.keys(event!.attributes).some((key) => key.includes("last_action"))).toBe(false);
@@ -111,20 +105,16 @@ describe("CrashReporter", () => {
     expect(locks.isHeld(pageLockName(APP, "p1"))).toBe(false);
   });
 
-  it("says it was found in the same tab when it was this tab's previous page", async () => {
+  it("leaves a page that still holds its lock, however old: another tab, or a hung page", async () => {
     store.write(dead("p1"));
-    sessionStorage.setItem(tabPageKey(APP), "p1");
-    await run();
-    expect(sent[0]!.body.events[0]!.attributes["error_metadata.found_by"]).toBe("same-tab");
-  });
-
-  it("leaves a page that still holds its lock: another tab, or a hung page", async () => {
-    store.write(dead("p1"));
+    store.write(dead("p2", { lastSeenAt: NOW - MAX_SNAPSHOT_AGE_MS - 1 }));
     locks.holdElsewhere(pageLockName(APP, "p1"));
+    locks.holdElsewhere(pageLockName(APP, "p2"));
     await settleLocks();
     await run();
     expect(sent).toHaveLength(0);
     expect(store.read("p1")).not.toBeNull();
+    expect(store.read("p2")).not.toBeNull();
   });
 
   it("deletes, without sending, a page that died hidden", async () => {
@@ -139,13 +129,6 @@ describe("CrashReporter", () => {
     await run();
     expect(sent).toHaveLength(0);
     expect(store.read("p1")).toBeNull();
-  });
-
-  it("never reports its own page", async () => {
-    store.write(dead("this-page"));
-    await run();
-    expect(sent).toHaveLength(0);
-    expect(store.read("this-page")).not.toBeNull();
   });
 
   it("keeps a crash the collector refused, and sends it again, with the same id, on the next load", async () => {
@@ -173,7 +156,7 @@ describe("CrashReporter", () => {
 
   it("sends a crash once when two pages load at the same moment", async () => {
     store.write(dead("p1"));
-    await Promise.all([reporter({}, "tab-a").run(), reporter({}, "tab-b").run()]);
+    await Promise.all([reporter().run(), reporter().run()]);
     await settleLocks();
     expect(sent).toHaveLength(1);
   });
@@ -208,7 +191,6 @@ describe("CrashReporter", () => {
     config.initialize({ appId: APP, apiKey: "", dsn: "https://collector.example.com", cluster: "c" } as never);
     const keyless = new CrashReporter({
       appId: APP,
-      pageId: "this-page",
       config,
       idGenerator: new RandomIdGenerator(),
       store,
@@ -255,7 +237,7 @@ describe("CrashReporter", () => {
     expect(sent).toHaveLength(0);
   });
 
-  it("scans once the page is idle, not inside init()", async () => {
+  it("scans after the current task, not inside init()", async () => {
     store.write(dead("p1"));
     const crashReporter = reporter();
     crashReporter.start();
@@ -265,7 +247,7 @@ describe("CrashReporter", () => {
     crashReporter.stop();
   });
 
-  it("scans nothing when stopped before the page is idle", async () => {
+  it("scans nothing when stopped before the scan starts", async () => {
     store.write(dead("p1"));
     const crashReporter = reporter();
     crashReporter.start();

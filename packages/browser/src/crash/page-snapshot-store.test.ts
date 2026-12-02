@@ -2,10 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { envelopeForSnapshot, PageSnapshotStore, type PageSnapshot } from "./page-snapshot-store";
 
 const snapshot = (pageId: string, overrides: Partial<PageSnapshot> = {}): PageSnapshot => ({
-  v: 1,
   pageId,
   session: { session_id: "session-a", session_start_time: 1 },
-  startedAt: 1_000,
   lastSeenAt: 2_000,
   visible: true,
   ...overrides,
@@ -33,31 +31,10 @@ describe("PageSnapshotStore", () => {
 
   it("deletes a snapshot it can't read when it lists", () => {
     localStorage.setItem("gc_rum_page:app-a:broken", "{not json");
-    localStorage.setItem("gc_rum_page:app-a:old", JSON.stringify({ ...snapshot("old"), v: 0 }));
     localStorage.setItem("gc_rum_page:app-a:moved", JSON.stringify(snapshot("elsewhere")));
     const store = new PageSnapshotStore("app-a");
     expect(store.list()).toEqual([]);
     expect(localStorage.length).toBe(0);
-  });
-
-  it("removes all of its app's snapshots, and only those", () => {
-    new PageSnapshotStore("app-b").write(snapshot("other"));
-    const store = new PageSnapshotStore("app-a");
-    store.write(snapshot("p1"));
-    store.write(snapshot("p2"));
-    store.removeAll();
-    expect(store.list()).toEqual([]);
-    expect(new PageSnapshotStore("app-b").list()).toHaveLength(1);
-  });
-
-  it("leaves a snapshot in a newer format to the SDK that wrote it", () => {
-    const newer = JSON.stringify({ ...snapshot("p2"), v: 2 });
-    localStorage.setItem("gc_rum_page:app-a:p2", newer);
-    const store = new PageSnapshotStore("app-a");
-    store.write(snapshot("p1"));
-    expect(store.list().map((item) => item.pageId)).toEqual(["p1"]);
-    expect(store.read("p2")).toBeNull();
-    expect(localStorage.getItem("gc_rum_page:app-a:p2")).toBe(newer);
   });
 
   it("goes on when it can't write", () => {

@@ -8,8 +8,7 @@ import { PageSnapshotStore, type PageSnapshot } from "./page-snapshot-store";
 import { pageLockName } from "./page-liveness";
 
 // The crash pieces as the SDK wires them: recorded by a sampled page, reported
-// by the next one whether or not it's sampled, and cleaned up by destroy() and
-// by clearing the user.
+// by the next one whether or not it's sampled, and cleaned up by destroy().
 const APP = BASE_CONFIG.appId;
 
 const config = (options: Record<string, unknown> = {}): SDKConfigInput => ({
@@ -18,11 +17,9 @@ const config = (options: Record<string, unknown> = {}): SDKConfigInput => ({
 });
 
 const deadPage = (pageId: string): PageSnapshot => ({
-  v: 1,
   pageId,
   session: { session_id: "dead-session", session_start_time: 7, user: { id: "user-1" } },
   view: { path: "/checkout", url: "https://app.example.com/checkout", title: "Checkout" },
-  startedAt: Date.now() - 60_000,
   lastSeenAt: Date.now() - 5_000,
   visible: true,
 });
@@ -74,21 +71,6 @@ describe("crash detection, wired into the SDK", () => {
     expect(locks.isHeld(pageLockName(APP, own!.pageId))).toBe(false);
   });
 
-  it("deletes every snapshot of the app when the user is cleared", async () => {
-    manager = new SessionManager(config({ sessionSampleRate: 1 }));
-    await settleLocks();
-    // A crash not yet reported: a page that's still held, so this load left it.
-    store().write(deadPage("dead"));
-    locks.holdElsewhere(pageLockName(APP, "dead"));
-
-    manager.updateConfig({ user: null });
-    await settleLocks();
-    expect(store().read("dead")).toBeNull();
-    // This page records again at once, without a user.
-    const [own] = ownSnapshots();
-    expect(own!.session.user).toEqual({});
-  });
-
   it("reports a page that died on the next load, under the dead page's session, even when this one isn't sampled", async () => {
     store().write(deadPage("dead"));
     vi.spyOn(Math, "random").mockReturnValue(0.99);
@@ -120,15 +102,6 @@ describe("crash detection, wired into the SDK", () => {
     await drainAsyncSends();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(store().list().map((snapshot) => snapshot.pageId)).toEqual(["dead"]);
-  });
-
-  it("deletes snapshots unsent when sessionSampleRate is 0", async () => {
-    store().write(deadPage("dead"));
-    manager = new SessionManager(config({ sessionSampleRate: 0 }));
-    await settleLocks(20);
-    await drainAsyncSends();
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(store().list()).toHaveLength(0);
   });
 
   it("records and reports nothing when enabledEvents leaves crashes out", async () => {

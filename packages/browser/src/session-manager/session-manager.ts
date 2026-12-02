@@ -112,12 +112,10 @@ export class SessionManager {
     const core = this.core;
     if (!core) return;
     core.session.persistLastActivity();
-    // Replay frames and hangs still waiting for a send of their own go in with
-    // this one. (If they fill a batch, the pool sends that batch on its own,
-    // an ordinary send the page may not finish; a rare loss, accepted.)
-    // Guarded on its own: a failed drain must not cost the batch.
+    // Replay frames still waiting for their own batch go in with this send.
+    // Guarded on its own: a replay failure must not cost the batch.
     try {
-      core.instrumentation.drainPending();
+      core.instrumentation.flushPendingReplay();
     } catch (error) {
       handleError(error);
     }
@@ -158,38 +156,21 @@ export class SessionManager {
 
     // Pages of this app that died while visible are reported whether or not
     // this session is sampled: the dead page's session was (only sampled
-    // pages record). The reporter is made now, to read the tab's previous
-    // page before this one records itself, and started once init is done.
+    // pages record). The reporter starts once init is done.
     const appId = configManager.getConfig()?.appId ?? "";
-    const pageId = this.idGenerator.generateId();
     const crashStore =
       appId && isEventEnabled(config.options?.enabledEvents, "crashes") && canTrackPageLife()
         ? new PageSnapshotStore(appId)
         : null;
-    let crashReporter: CrashReporter | null = null;
-    if (crashStore) {
-      try {
-        // No session is ever sampled: nothing recorded can be sent.
-        if (config.options?.sessionSampleRate === 0) crashStore.removeAll();
-        else
-          crashReporter = new CrashReporter({
-            appId,
-            pageId,
-            config: configManager,
-            idGenerator: this.idGenerator,
-            store: crashStore,
-          });
-      } catch (error) {
-        handleError(error);
-      }
-    }
     const startCrashReporter = () => {
-      this.crashReporter = crashReporter;
-      try {
-        crashReporter?.start();
-      } catch (error) {
-        handleError(error);
-      }
+      if (!crashStore) return;
+      this.crashReporter = new CrashReporter({
+        appId,
+        config: configManager,
+        idGenerator: this.idGenerator,
+        store: crashStore,
+      });
+      this.crashReporter.start();
     };
 
     const shouldSampleSession = resolveSamplingDecision({
@@ -264,7 +245,7 @@ export class SessionManager {
       if (crashStore) {
         pageLife = new PageLifeRecorder({
           appId,
-          pageId,
+          pageId: this.idGenerator.generateId(),
           store: crashStore,
           envelope: () => eventsPool.getSessionAttributes(),
           view: getCurrentView,
@@ -361,14 +342,8 @@ export class SessionManager {
 
       this.core.config.updateConfig(params);
 
-      // The user is in this page's snapshot (their id only). Cleared: every
-      // snapshot of this app goes, dead pages' too, and this page records
-      // again without them. Changed: recorded again soon.
-      const pageLife = this.core.pageLife;
-      if (pageLife && Object.hasOwn(params, "user")) {
-        if (params.user === null) pageLife.forgetUser();
-        else pageLife.touch();
-      }
+      // The user is in this page's snapshot (their id only): recorded again soon.
+      if (Object.hasOwn(params, "user")) this.core.pageLife?.touch();
 
       // rrweb mask/block selectors and canvas options are fixed at record() time. If this update
       // touched a record()-time replay option, restart the active replay so it
@@ -478,10 +453,9 @@ export class SessionManager {
     }
 
     try {
-      // What listeners hold back goes out before the id flip, so a scheduled
-      // replay pack or a hang waiting for its position can't land under the
-      // new id.
-      this.core.instrumentation.drainPending();
+      // Sync-drain any pending scheduled replay batch before the id flip so
+      // a setTimeout(0) pack can't enqueue under the new id.
+      this.core.instrumentation.flushPendingReplay();
 
       await this.core.pool.flushSync();
 

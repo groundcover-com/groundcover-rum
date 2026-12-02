@@ -10,7 +10,7 @@
 // pages) and starts again when it's shown, dropping the tick it had pending. A
 // tick across a sleeping machine or a clock change is dropped too, where
 // `performance.now()` and `Date.now()` drift apart. What's left is the
-// listener's to judge (dialogs, the threshold, hidden time): see
+// listener's to judge (dialogs, the threshold): see
 // hangs-listener.ts.
 //
 // It runs in the top frame only (browsers throttle timers in frames, more so

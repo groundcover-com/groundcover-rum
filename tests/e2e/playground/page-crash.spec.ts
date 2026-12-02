@@ -57,7 +57,6 @@ test.describe("RUM SDK | Page crashes", () => {
       error_fingerprint: "PageCrash",
       "error_metadata.fatal": true,
       "error_metadata.detector": "next-load",
-      "error_metadata.found_by": "same-tab",
       "error_metadata.crash_report_id": dead.pageId,
       location: { path: "/" },
     });
@@ -77,10 +76,7 @@ test.describe("RUM SDK | Page crashes", () => {
 
     const next = await newTab(context);
     const [{ event, batch }] = await waitForCrashes();
-    expect(event.attributes).toMatchObject({
-      "error_metadata.crash_report_id": dead.pageId,
-      "error_metadata.found_by": "later-visit",
-    });
+    expect(event.attributes!["error_metadata.crash_report_id"]).toBe(dead.pageId);
     expect(batch.sessionAttributes?.session_id).toBe(deadSession);
     expect(batch.sessionAttributes?.session_id).not.toBe(await sessionId(next));
   });
@@ -111,7 +107,6 @@ test.describe("RUM SDK | Page crashes", () => {
     const next = await newTab(context);
     const [{ event, batch }] = await waitForCrashes();
     expect(event.attributes!["error_metadata.crash_report_id"]).toBe(dead.pageId);
-    expect(event.attributes!["error_metadata.found_by"]).toBe("later-visit");
     expect(batch.sessionAttributes?.session_id).toBe(deadSession);
     expect(batch.sessionAttributes?.session_id).not.toBe(await sessionId(next));
   });
@@ -237,25 +232,13 @@ test.describe("RUM SDK | Page crashes", () => {
     expect(event.attributes!["error_metadata.crash_report_id"]).toBe(dead.pageId);
   });
 
-  test("sessionSampleRate 0 deletes snapshots unsent", async ({ page }) => {
-    await open(page);
-    await seed(page, "seeded-dead");
-    await open(page, { sessionSampleRate: 0 });
-    await page.waitForTimeout(SETTLE_MS);
-    expect(crashes()).toHaveLength(0);
-    expect(await snapshots(page)).toEqual([]);
-  });
-
-  test("the snapshot keeps the user's id only, and clearing the user deletes the app's snapshots", async ({ page }) => {
+  test("the snapshot keeps the user's id only, and drops it when the user is cleared", async ({ page }) => {
     await open(page);
     await page.evaluate(() => window.groundcover?.identifyUser({ id: "user-42", email: "someone@example.com" }));
-    // A crash still waiting to be reported, seeded after this page's own report ran.
-    await seed(page, "seeded-dead");
     const own = await ownSnapshot(page, (snapshot) => snapshot.session.user?.id === "user-42");
     expect(JSON.stringify(own)).not.toContain("someone@example.com");
 
     await page.evaluate(() => window.groundcover?.updateConfig({ user: null }));
-    await expect.poll(async () => (await snapshots(page)).map((snapshot) => snapshot.pageId)).toEqual([own.pageId]);
     await ownSnapshot(page, (snapshot) => JSON.stringify(snapshot.session.user) === "{}");
   });
 

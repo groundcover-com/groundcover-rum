@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeLockManager, installFakeLocks, settleLocks } from "../test-utils/fake-locks";
 import { PageLifeRecorder, SNAPSHOT_INTERVAL_MS } from "./page-life-recorder";
 import { PageSnapshotStore } from "./page-snapshot-store";
-import { pageLockName, tabPageKey } from "./page-liveness";
+import { pageLockName } from "./page-liveness";
 
 const APP = "app-a";
 const PAGE = "page-1";
@@ -40,7 +40,6 @@ describe("PageLifeRecorder", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(1_700_000_000_000);
     localStorage.clear();
-    sessionStorage.clear();
     locks = new FakeLockManager();
     uninstall = installFakeLocks(locks);
     store = new PageSnapshotStore(APP);
@@ -63,16 +62,12 @@ describe("PageLifeRecorder", () => {
 
     expect(locks.isHeld(LOCK)).toBe(true);
     expect(store.read(PAGE)).toEqual({
-      v: 1,
       pageId: PAGE,
       session: { session_id: "session-a", session_start_time: 1, user: { id: "u-1" } },
       view: VIEW,
-      startedAt: 1_700_000_000_000,
       lastSeenAt: 1_700_000_000_000,
       visible: true,
     });
-    // The tab's latest page, for the next load in this tab.
-    expect(sessionStorage.getItem(tabPageKey(APP))).toBe(PAGE);
   });
 
   it("records again after the user's input, no more than once per 5 s", async () => {
@@ -165,16 +160,12 @@ describe("PageLifeRecorder", () => {
     expect(store.read(PAGE)).toBeNull();
     expect(locks.isHeld(LOCK)).toBe(false);
 
-    // Another page loaded in this tab meanwhile, and recorded itself as the tab's latest.
-    sessionStorage.setItem(tabPageKey(APP), "page-2");
     const restored = new Event("pageshow") as PageTransitionEvent;
     Object.defineProperty(restored, "persisted", { value: true });
     window.dispatchEvent(restored);
     await settleLocks();
     expect(locks.isHeld(LOCK)).toBe(true);
     expect(store.read(PAGE)).not.toBeNull();
-    // This page is the tab's latest again: a crash now is found by the tab's next load.
-    expect(sessionStorage.getItem(tabPageKey(APP))).toBe(PAGE);
   });
 
   it("leaves no snapshot and no lock on stop()", async () => {
@@ -205,7 +196,6 @@ describe("PageLifeRecorder", () => {
     start();
     await settleLocks();
     expect(store.read(PAGE)).toBeNull();
-    expect(sessionStorage.getItem(tabPageKey(APP))).toBeNull();
 
     Object.defineProperty(document, "prerendering", { value: false, configurable: true });
     document.dispatchEvent(new Event("prerenderingchange"));
@@ -224,14 +214,4 @@ describe("PageLifeRecorder", () => {
     expect(store.read(PAGE)!.session.user).toEqual({});
   });
 
-  it("on forgetUser(), deletes every page's snapshot and records this one again", async () => {
-    start();
-    await settleLocks();
-    store.write({ ...store.read(PAGE)!, pageId: "dead-page" });
-    user = {};
-    recorder.forgetUser();
-    await settleLocks();
-    expect(store.list().map((item) => item.pageId)).toEqual([PAGE]);
-    expect(store.read(PAGE)!.session.user).toEqual({});
-  });
 });

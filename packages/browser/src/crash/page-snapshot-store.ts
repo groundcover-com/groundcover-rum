@@ -9,22 +9,20 @@ import { getLocalStoragePlatform } from "../platform/web-platform";
 //
 // It holds as little as the report needs: the batch envelope with the user's
 // id only (no name or email), the page's view as the SDK already sends it
-// (redacted), and timestamps. What the user did is in the session's events.
+// (redacted), and when it was last seen. What the user did is in the session's
+// events.
 
 /** A snapshot this old is deleted unsent: nobody is looking for that crash any more. */
 export const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 const KEY_PREFIX = "gc_rum_page:";
-const VERSION = 1;
 
 export interface PageSnapshot {
-  v: typeof VERSION;
   pageId: string;
   /** The page's batch envelope as it would send it, with `user` cut to its id. */
   session: SessionAttributes;
   /** The page's view, as its events carry it. */
   view?: LocationAttributes;
-  /** When the page started and when it was last recorded, ms since the epoch. */
-  startedAt: number;
+  /** When the page was last recorded, ms since the epoch. */
   lastSeenAt: number;
   /** Whether the page was visible when last recorded. */
   visible: boolean;
@@ -53,38 +51,27 @@ export class PageSnapshotStore {
   }
 
   read(pageId: string): PageSnapshot | null {
-    const snapshot = parse(this.raw(pageId), pageId);
-    return snapshot === OTHER_VERSION ? null : snapshot;
+    return parse(this.raw(pageId), pageId);
   }
 
   remove(pageId: string): void {
     try {
       this.storage?.removeItem(this.prefix + pageId);
     } catch {
-      // Blocked: the snapshot ages out after 7 days.
+      // Blocked: a later scan finds it again.
     }
   }
 
-  /**
-   * Every snapshot of this app. One that can't be read is deleted; one in a
-   * newer format is left to the SDK version that wrote it, which may be
-   * running in another tab.
-   */
+  /** Every snapshot of this app. One that can't be read is deleted. */
   list(): PageSnapshot[] {
     const snapshots: PageSnapshot[] = [];
     for (const key of this.keys()) {
       const pageId = key.slice(this.prefix.length);
       const snapshot = parse(this.raw(pageId), pageId);
-      if (snapshot === OTHER_VERSION) continue;
       if (snapshot) snapshots.push(snapshot);
       else this.remove(pageId);
     }
     return snapshots;
-  }
-
-  /** Deletes every snapshot of this app: the user was cleared. */
-  removeAll(): void {
-    for (const key of this.keys()) this.remove(key.slice(this.prefix.length));
   }
 
   private raw(pageId: string): string | null {
@@ -111,17 +98,13 @@ export class PageSnapshotStore {
   }
 }
 
-const OTHER_VERSION = "other-version";
-
-function parse(raw: string | null, pageId: string): PageSnapshot | typeof OTHER_VERSION | null {
+function parse(raw: string | null, pageId: string): PageSnapshot | null {
   if (!raw) return null;
   try {
     const value = JSON.parse(raw) as Partial<PageSnapshot> | null;
     if (!value || typeof value !== "object") return null;
-    // A newer SDK's format is that SDK's to read; an older one's, nobody's.
-    if (value.v !== VERSION) return typeof value.v === "number" && value.v > VERSION ? OTHER_VERSION : null;
     if (value.pageId !== pageId) return null;
-    if (typeof value.startedAt !== "number" || typeof value.lastSeenAt !== "number") return null;
+    if (typeof value.lastSeenAt !== "number") return null;
     if (!value.session || typeof value.session.session_id !== "string" || !value.session.session_id) return null;
     return value as PageSnapshot;
   } catch {

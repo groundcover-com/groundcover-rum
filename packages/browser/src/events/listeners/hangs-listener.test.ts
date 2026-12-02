@@ -4,10 +4,8 @@ import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
 import type { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import type { BaseEvent } from "@groundcover/rum-core/events/types";
 import { msToNs } from "@groundcover/rum-core/common/global";
-import { HangsListener, MAX_HANG_MS, POSITION_WAIT_MS, type HangsListenerOptions } from "./hangs-listener";
+import { HangsListener, MAX_HANG_MS, POSITION_WAIT_MS } from "./hangs-listener";
 import type { LoafEntry, LoafScript } from "../hangs/long-animation-frames";
-import { resetHangThresholdWarningForTests } from "../hangs/hang-threshold";
-import { PageVisibilityTracker } from "../../platform/page-visibility";
 
 // A PerformanceObserver that lists long-animation-frame, so the tests hand
 // the listener frames as the browser would.
@@ -39,12 +37,6 @@ const script = (overrides: Partial<LoafScript> = {}): LoafScript => ({
   ...overrides,
 });
 
-// The options as the SDK wires them: the page's hidden periods.
-let visibility: PageVisibilityTracker;
-const hangOptions = (): HangsListenerOptions => ({
-  wasHidden: (start, end) => visibility.wasHiddenBetween(start, end),
-});
-
 const frame = (overrides: Partial<LoafEntry> = {}): LoafEntry => ({
   startTime: 1_000,
   duration: 3_100,
@@ -60,15 +52,11 @@ describe("HangsListener (Long Animation Frames)", () => {
   let addEvent: ReturnType<typeof vi.fn>;
   let fetchStub: ReturnType<typeof vi.fn>;
   let listener: HangsListener;
-  let appScript: HTMLScriptElement;
 
   const start = (options: Record<string, unknown> = {}) => {
     config = new ConfigManager();
     config.initialize({ appId: "app", options: { enabledEvents: ["hangs"], ...options } } as never);
-    listener = new HangsListener(
-      { config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() },
-      hangOptions()
-    );
+    listener = new HangsListener({ config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() });
     listener.initialize();
   };
 
@@ -97,25 +85,15 @@ describe("HangsListener (Long Animation Frames)", () => {
   beforeEach(() => {
     Object.defineProperty(globalThis, "PerformanceObserver", { value: FakeObserver, writable: true, configurable: true });
     window.location.href = "https://app.example.com/orders/1234";
-    visibility = new PageVisibilityTracker();
-    visibility.start();
     addEvent = vi.fn();
     fetchStub = vi.fn(async () => new Response(BUNDLE, { status: 200, headers: { "content-type": "text/javascript" } }));
     globalThis.fetch = fetchStub as unknown as typeof fetch;
-    // The page loaded its bundle as a script: the SDK may read it.
-    appScript = document.createElement("script");
-    appScript.type = "text/plain";
-    appScript.src = APP_SCRIPT;
-    document.head.appendChild(appScript);
   });
 
   afterEach(() => {
     listener?.destroy();
-    visibility.stop();
-    appScript.remove();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    resetHangThresholdWarningForTests();
     globalThis.fetch = savedFetch;
     if (savedObserver) Object.defineProperty(globalThis, "PerformanceObserver", savedObserver);
     else delete (globalThis as Record<string, unknown>).PerformanceObserver;
@@ -162,14 +140,9 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(hangs()).toHaveLength(0);
   });
 
-  it("uses options.hangThresholdMs, read when the frame arrives", async () => {
+  it("uses options.hangThresholdMs", async () => {
     start({ hangThresholdMs: 500 });
     deliver!([frame({ duration: 600 })]);
-    await settle();
-    expect(hangs()).toHaveLength(1);
-
-    config.updateConfig({ options: { hangThresholdMs: 5_000 } } as never);
-    deliver!([frame({ duration: 3_000 })]);
     await settle();
     expect(hangs()).toHaveLength(1);
   });
@@ -221,18 +194,6 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(hangs()[0]!.attributes).toMatchObject({ "error_metadata.position": "none" });
   });
 
-  it("sends a hang still waiting for its position as the page is hidden, without one", () => {
-    fetchStub.mockImplementation(() => new Promise(() => {}));
-    start();
-    deliver!([frame()]);
-    expect(hangs()).toHaveLength(0);
-
-    listener.flushPending();
-
-    expect(hangs()).toHaveLength(1);
-    expect(hangs()[0]!.attributes).toMatchObject({ "error_metadata.position": "none" });
-  });
-
   it("sends it without a position after 3 s", async () => {
     vi.useFakeTimers();
     fetchStub.mockImplementation(() => new Promise(() => {}));
@@ -246,9 +207,14 @@ describe("HangsListener (Long Animation Frames)", () => {
   });
 
   it("sends each hang once, however its wait ends", async () => {
+    vi.useFakeTimers();
+    let answer: (response: Response) => void = () => {};
+    fetchStub.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
     start();
     deliver!([frame()]);
-    listener.flushPending();
+    await vi.advanceTimersByTimeAsync(POSITION_WAIT_MS);
+    answer(new Response(BUNDLE, { status: 200, headers: { "content-type": "text/javascript" } }));
+    vi.useRealTimers();
     await settle();
     expect(hangs()).toHaveLength(1);
   });
@@ -256,32 +222,12 @@ describe("HangsListener (Long Animation Frames)", () => {
   it("sends nothing after destroy()", async () => {
     fetchStub.mockImplementation(() => new Promise(() => {}));
     start();
+    vi.useFakeTimers();
     deliver!([frame()]);
     listener.destroy();
-    listener.flushPending();
+    await vi.advanceTimersByTimeAsync(POSITION_WAIT_MS);
     expect(deliver).toBeNull();
     expect(hangs()).toHaveLength(0);
-  });
-
-  it("leaves out a frame that ran while the page was hidden", async () => {
-    start();
-    const setVisibility = (state: string) => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
-      document.dispatchEvent(new Event("visibilitychange"));
-    };
-    const hiddenAt = performance.now();
-    setVisibility("hidden");
-    setVisibility("visible");
-    delete (document as { visibilityState?: unknown }).visibilityState;
-
-    deliver!([frame({ startTime: hiddenAt - 1_000, duration: 3_000 })]);
-    await settle();
-    expect(hangs()).toHaveLength(0);
-
-    // One that ended before the page was hidden still counts.
-    deliver!([frame({ startTime: hiddenAt - 4_000, duration: 3_000 })]);
-    await settle();
-    expect(hangs()).toHaveLength(1);
   });
 
   it("redacts a URL in the invoker", async () => {
@@ -315,10 +261,7 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
   const start = (options: Record<string, unknown> = {}) => {
     config = new ConfigManager();
     config.initialize({ appId: "app", options: { enabledEvents: ["hangs"], ...options } } as never);
-    listener = new HangsListener(
-      { config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() },
-      hangOptions()
-    );
+    listener = new HangsListener({ config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() });
     listener.initialize();
   };
 
@@ -346,17 +289,13 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     vi.spyOn(performance, "now").mockImplementation(() => perf);
     vi.spyOn(Date, "now").mockImplementation(() => wall);
     window.location.href = "https://app.example.com/orders/1234";
-    visibility = new PageVisibilityTracker();
-    visibility.start();
     addEvent = vi.fn();
   });
 
   afterEach(() => {
     listener?.destroy();
-    visibility.stop();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    resetHangThresholdWarningForTests();
     delete (document as unknown as Record<string, unknown>).readyState;
     if (savedObserver) Object.defineProperty(globalThis, "PerformanceObserver", savedObserver);
     else delete (globalThis as Record<string, unknown>).PerformanceObserver;
@@ -433,15 +372,6 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     expect(hangs()).toHaveLength(0);
   });
 
-  it("leaves out a block that crossed a hidden period", () => {
-    start();
-    // Hidden and shown again while the thread was held: the tracker sees it
-    // before the late tick runs.
-    vi.spyOn(visibility, "wasHiddenBetween").mockReturnValue(true);
-    tick(4_000);
-    expect(hangs()).toHaveLength(0);
-  });
-
   it("keeps probing however many hangs it has sent", () => {
     start();
     for (let i = 0; i < 12; i++) tick(4_000);
@@ -477,10 +407,11 @@ describe("HangsListener where there are Long Animation Frames", () => {
     try {
       const config = new ConfigManager();
       config.initialize({ appId: "app", options: { enabledEvents: ["hangs"] } } as never);
-      const listener = new HangsListener(
-        { config, eventsPool: { addEvent: vi.fn() } as unknown as EventsPool, enricher: new EventEnricher() },
-        { wasHidden: () => false }
-      );
+      const listener = new HangsListener({
+        config,
+        eventsPool: { addEvent: vi.fn() } as unknown as EventsPool,
+        enricher: new EventEnricher(),
+      });
       listener.initialize();
       expect(vi.getTimerCount()).toBe(0);
       listener.destroy();

@@ -191,42 +191,6 @@ test.describe("RUM SDK | Main-thread hangs", () => {
     expect(collector.requests.filter((request) => request === "GET /widget.js"), "only the page loaded it").toHaveLength(1);
   });
 
-  test("leaving while the position is read still sends the hang", async ({ page }) => {
-    // The SDK's read of its script is held for good by a fetch wrapper set up
-    // before the SDK starts (the SDK reads with the fetch it found then). Not
-    // with page.route: a routed page can lose its last send, as it's left,
-    // when that send needs a new CORS preflight.
-    await page.addInitScript((bundle) => {
-      const pageFetch = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (new RegExp(bundle).test(url)) {
-          (window as unknown as { __gcReadStarted?: boolean }).__gcReadStarted = true;
-          return new Promise<Response>(() => {});
-        }
-        return pageFetch(input, init);
-      };
-    }, BUNDLE.source);
-    // A batch the leave can't fill: the hang drained as the page goes must ride
-    // the leave's own send. One that fills a batch then is sent on its own and
-    // may not finish (an accepted loss, see flushOnHide).
-    await open(page, { transport: { batchSize: 1_000 } });
-    test.skip(!(await hasLongAnimationFrames(page)), "the position read needs Long Animation Frames (Chromium)");
-
-    await page.locator("#hang-3s").click();
-    await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __gcReadStarted?: boolean }).__gcReadStarted === true), {
-        message: "the SDK should start reading the script",
-      })
-      .toBe(true);
-    expect(hangs(collector), "the hang waits for its position").toHaveLength(0);
-
-    await page.goto("about:blank");
-
-    const [hang] = await waitForHangs(collector);
-    expect(hang!.attributes).toMatchObject({ "error_metadata.position": "none" });
-  });
-
   test("an alert() held open for 3 s isn't a hang", async ({ page }) => {
     await open(page);
     page.once("dialog", async (dialog) => {
@@ -267,28 +231,6 @@ test.describe("RUM SDK | Main-thread hangs", () => {
 
     const [hang] = await waitForHangs(collector);
     expect(hang!.attributes!["error_metadata.hang_duration_ms"] as number).toBeGreaterThanOrEqual(3_000);
-  });
-
-  test("nothing is sent for a block while the page is hidden", async ({ page }) => {
-    await open(page);
-    await page.getByText("Console Log").click();
-
-    // A tab switch, simulated: Playwright can't hide a page. The block runs in
-    // the same task, while the page reads hidden.
-    await page.evaluate(() => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-      const end = performance.now() + 3_000;
-      while (performance.now() < end) {
-        // busy
-      }
-    });
-    await page.evaluate(() => {
-      delete (document as { visibilityState?: unknown }).visibilityState;
-      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-    });
-
-    await expectNoHang(page, collector);
   });
 
   test("options.errors.ignore can leave AppHang out", async ({ page }) => {

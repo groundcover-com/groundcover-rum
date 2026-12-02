@@ -20,30 +20,29 @@ import {
   takeLastRethrown,
 } from "./callback-wrapping";
 import { supportsLongAnimationFrames } from "../hangs/long-animation-frames";
-import { readsLongAnimationFrames } from "../../config/enabled-events";
+import { isEventEnabled } from "../../config/enabled-events";
 
 // Uncaught errors and unhandled rejections from the window listeners, and
 // whatever the app passes to captureException. The two entries stay apart:
 // the listeners report only real error and rejection events, while
 // captureException accepts any value. While live, the app's timer, animation
 // frame and listener callbacks are wrapped, so an error the browser hides can
-// still be reported (see callback-wrapping.ts), unless Long Animation Frames
-// are read (see initialize).
+// still be reported (see callback-wrapping.ts), unless hangs read Long
+// Animation Frames (see initialize).
 export class ErrorsEventsListener extends BaseListener {
   initialize() {
     _globalThis?.addEventListener("error", this.handleEvent);
     _globalThis?.addEventListener("unhandledrejection", this.handleEvent);
     // After the window listeners above, so they aren't wrapped themselves.
     //
-    // Not where hangs or INP attribution read Long Animation Frames. Those
-    // entries credit the function the browser called, which would be our
-    // wrapper, so every hang and INP script would point at the SDK instead of
-    // the app. The cost, in Chromium: an error thrown inside a cross-origin
+    // Not where hangs read Long Animation Frames. Those entries credit the
+    // function the browser called, which would be our wrapper, so every hang
+    // would point at the SDK instead of the app. The cost, in Chromium: an error thrown inside a cross-origin
     // script loaded without crossorigin reaches the window as "Script error."
     // even when the app's own callback called into it, and the wrapper's
     // rethrow was what recovered it.
     const enabledEvents = this.config.getConfig()?.options?.enabledEvents;
-    if (!(readsLongAnimationFrames(enabledEvents) && supportsLongAnimationFrames())) enableCallbackWrapping(this);
+    if (!(isEventEnabled(enabledEvents, "hangs") && supportsLongAnimationFrames())) enableCallbackWrapping(this);
   }
 
   destroy() {

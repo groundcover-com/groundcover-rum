@@ -1,5 +1,4 @@
-import { SafeStorage } from "@groundcover/rum-core/common/storage";
-import { getLocalStoragePlatform, getSessionStoragePlatform } from "../platform/web-platform";
+import { getLocalStoragePlatform } from "../platform/web-platform";
 
 // What the page recorder and the crash reporter share: the names they meet
 // under, and the browser checks both make before they start.
@@ -16,9 +15,6 @@ import { getLocalStoragePlatform, getSessionStoragePlatform } from "../platform/
 // reporter can take therefore belongs to a page that died without leaving.
 
 export const pageLockName = (appId: string, pageId: string): string => `gc_rum_page:${appId}:${pageId}`;
-
-/** sessionStorage: the id of the page this tab showed last, so the next one knows it was the same tab. */
-export const tabPageKey = (appId: string): string => `gc_rum_tab_page:${appId}`;
 
 export function webLocks(): LockManager | null {
   try {
@@ -66,15 +62,4 @@ export function whenActivated(callback: () => void): () => void {
   };
   doc.addEventListener("prerenderingchange", onActivated);
   return () => doc.removeEventListener("prerenderingchange", onActivated);
-}
-
-// Blocked: a crash in this tab is reported as found by a later visit.
-const tabStorage = (): SafeStorage => new SafeStorage(getSessionStoragePlatform());
-
-export function readTabPage(appId: string): string | null {
-  return tabStorage().getItem(tabPageKey(appId));
-}
-
-export function writeTabPage(appId: string, pageId: string): void {
-  tabStorage().setItem(tabPageKey(appId), pageId);
 }

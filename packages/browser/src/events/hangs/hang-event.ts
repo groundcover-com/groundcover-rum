@@ -82,8 +82,8 @@ export const roundedMs = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined;
 
 /**
- * The longest `max` of these Long Animation Frames scripts, as hangs and INP's
- * attribution send them. Invokers can hold URLs: redacted as the page URL's are.
+ * The longest `max` of these Long Animation Frames scripts, as hangs send them.
+ * Invokers can hold URLs: redacted as the page URL's are.
  */
 export function scriptSummaries(
   scripts: ReadonlyArray<LoafScript>,

@@ -518,9 +518,8 @@ block started, by the wall clock, so it's right even after the computer slept.
   function, line and column, so your source maps resolve it), and `error_metadata.scripts` lists
   the frame's five longest scripts with what started each, such as `BUTTON#pay.onclick`. URLs in
   those are redacted as the page URL is. When the browser gives only an offset into the script, the
-  SDK reads the script's text, up to that offset, to find the line: only a script the page loaded
-  as one (a `<script src>`, a module import) from its own origin, never the page itself or a URL
-  your code fetched; usually from the HTTP cache, at most once per script, and never reported as a
+  SDK reads the script's text to find the line: only a script from the page's own origin, never the
+  page itself; usually from the HTTP cache, at most once per script, and never reported as a
   `network` event. A Content-Security-Policy whose `connect-src` leaves out the page's own origin
   blocks the read (and reports it, if the policy reports violations); after one read fails, the SDK
   reads no more on that page, and the hang is sent without a line.
@@ -540,12 +539,12 @@ block started, by the wall clock, so it's right even after the computer slept.
   [deduplication](#deduplication) doesn't merge them. To send fewer, raise `hangThresholdMs` or
   leave them out with [`errors.ignore`](#leaving-out-exceptions).
 
-In Chrome and Edge, while `hangs` or `performance` is on, the SDK doesn't wrap your callbacks to
-report errors hidden as `"Script error."` (see [below](#errors-hidden-as-script-error)): Long
-Animation Frames credit the function the browser called, which would then be the SDK's wrapper
-instead of your code. The cost: there, an error thrown inside a third-party script loaded without
-`crossorigin` is lost even when your own timer or listener called into it. With an `enabledEvents`
-list that leaves out both `hangs` and `performance`, your callbacks are wrapped as before.
+In Chrome and Edge, while `hangs` is on, the SDK doesn't wrap your callbacks to report errors
+hidden as `"Script error."` (see [below](#errors-hidden-as-script-error)): Long Animation Frames
+credit the function the browser called, which would then be the SDK's wrapper instead of your code.
+The cost: there, an error thrown inside a third-party script loaded without `crossorigin` is lost
+even when your own timer or listener called into it. With an `enabledEvents` list that leaves out
+`hangs`, your callbacks are wrapped as before.
 
 ### Page crashes (`PageCrash`)
 
@@ -557,12 +556,10 @@ that tab or another, finds a record whose lock nobody holds and sends it as a `P
 (`error_metadata.fatal: true`), under the dead page's session and view, timed at the last moment
 that page was seen.
 
-- **What it says:** `error_metadata.found_by` is `same-tab` when the tab loaded the app again after
-  the death, such as on a reload, and `later-visit` otherwise.
-  `error_metadata.crash_report_id` is the dead page's id, and `error_metadata.last_seen_at` the
-  last time the page recorded itself: when it was shown or hidden, and after the user's input at
-  most every 5 seconds, so the crash itself can be a little later. What the user did before it is
-  in the session's own events.
+- **What it says:** `error_metadata.crash_report_id` is the dead page's id, and the event's
+  timestamp the last time the page recorded itself: when it was shown or hidden, and after the
+  user's input at most every 5 seconds, so the crash itself can be a little later. What the user did
+  before it is in the session's own events.
 - **Not crashes:** a page the user left, reloaded or closed; a page that was hidden when it died,
   such as a background tab the browser discarded; a page restored from the back/forward cache; and a
   page that's still open or hung, which still holds its lock (its hang arrives as an `AppHang` if it
@@ -571,8 +568,7 @@ that page was seen.
   moment. A record the collector refuses is kept and sent again, with the same
   `crash_report_id`, by a later load.
 - **Sampling:** a page reports a dead page even when its own session isn't sampled, because the dead
-  page's was. With `sessionSampleRate: 0`, records are deleted unsent. Only sampled pages record
-  themselves.
+  page's was. Only sampled pages record themselves.
 - **Where it runs:** in the top frame only, in browsers with Web Locks and `localStorage` (Chrome,
   Edge, Firefox, Safari 15.4 and later). A prerendered page starts only once it's shown.
 - **Limits:** a crash is found only when the user loads the app again in that browser. A hung page
@@ -587,20 +583,18 @@ that page was seen.
 
 Each page's record is under `gc_rum_page:<appId>:<pageId>` in `localStorage`. It holds the
 session's attributes (with the user's `id` only, no other user fields), the current view (path,
-URL and title, as events send them) and timestamps, and no events. It's
-deleted when the page leaves or is reported, or after 7 days unsent, and clearing the user with
-`updateConfig({ user: null })` deletes every record of the app. The tab's latest page id is kept
-under `gc_rum_tab_page:<appId>` in `sessionStorage`.
+URL and title, as events send them) and when the page was last seen, and no events. It's
+deleted when the page leaves or is reported, or unsent once its page is gone and 7 days have
+passed.
 
 ### Slow interactions (INP)
 
 From `2.5.0`, the `INP` performance metric says what made the interaction slow, in
 `performance_metric_attribution`: the element (`interaction_target`, a CSS selector of up to 200
 characters), the kind of input (`interaction_type`: `pointer` or `keyboard`), where the time went
-(`input_delay_ms`, `processing_duration_ms`, `presentation_delay_ms`), the page's `load_state`,
-and, in Chrome and Edge, the three scripts that ran longest across the interaction's frames
-(`scripts`, with the same fields and redaction as a hang's `error_metadata.scripts`). The other metrics are unchanged. INP is measured when the browser is next
-idle after the interaction, so a page hidden before then sends no INP for it.
+(`input_delay_ms`, `processing_duration_ms`, `presentation_delay_ms`) and the page's
+`load_state`. The other metrics are unchanged. INP is measured when the browser is next idle after
+the interaction, so a page hidden before then sends no INP for it.
 
 ---
 
@@ -772,8 +766,8 @@ If you need to explicitly rebind the shared SDK to another session, use `setSess
   and Firefox, from a 1-second timer that runs only while the page is visible and the user is
   active. Each page writes its crash record to
   `localStorage` at most every 5 seconds, never inside the interaction that changed it, and at once
-  when it's hidden or shown. A new page looks for dead pages' records once the browser is idle
-  after `init()`, not during it.
+  when it's hidden or shown. A new page looks for dead pages' records right after `init()`, not
+  during it.
 - **Bundle size** — ships ESM + CJS with built-in types; the published bundle is size-budgeted in
   CI.
 
@@ -873,8 +867,8 @@ and an error is never sent twice. This is part of the `exceptions` listener.
   when your frames are missing from its stack, as before `2.3.2`: when the script's own frames fill
   the stack the browser keeps (Chrome keeps 10), or on Safari, which leaves out the frame of a
   callback that ends by returning the call, such as `() => widget.open()`. In Chrome and Edge it
-  isn't reported while `hangs` or `performance` is on, because the SDK doesn't wrap your callbacks
-  there (see [Hangs](#hangs-apphang)).
+  isn't reported while `hangs` is on, because the SDK doesn't wrap your callbacks there (see
+  [Hangs](#hangs-apphang)).
 - **Load your own scripts with `crossorigin`.** The SDK can't tell your scripts from a third party's,
   so if your bundles come from another origin, such as a CDN or a `static.` subdomain, without
   `crossorigin`, their errors are left out the same way, in every browser. Add

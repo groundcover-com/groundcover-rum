@@ -638,17 +638,17 @@ describe("wire-format golden contract", () => {
   // The shared requests. Each file in packages/core/wire is what one call sends after
   // presence, on the fixture clock.
   it("sends a long animation frame as an AppHang exception, flattened like any other", async () => {
-    // Long Animation Frames, as Chrome delivers them. Other observers (web-vitals) get a no-op.
-    let deliver: ((entries: unknown[]) => void) | null = null;
+    // Long Animation Frames, as Chrome delivers them: to every observer of
+    // them (web-vitals' INP attribution observes them too).
+    const observers: Array<(list: { getEntries(): unknown[] }) => void> = [];
+    const deliver = (entries: unknown[]) => observers.forEach((callback) => callback({ getEntries: () => entries }));
     vi.stubGlobal(
       "PerformanceObserver",
       class {
         static supportedEntryTypes = ["long-animation-frame"];
         constructor(private readonly callback: (list: { getEntries(): unknown[] }) => void) {}
         observe(options: { type?: string }) {
-          if (options.type === "long-animation-frame") {
-            deliver = (entries) => this.callback({ getEntries: () => entries });
-          }
+          if (options.type === "long-animation-frame") observers.push(this.callback);
         }
         disconnect() {}
       }
@@ -662,7 +662,7 @@ describe("wire-format golden contract", () => {
     const wallNow = Date.now();
     const perfSpy = vi.spyOn(performance, "now").mockReturnValue(5_000);
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(wallNow);
-    deliver!([
+    deliver([
       {
         startTime: 1_000,
         duration: 3_100,

@@ -460,20 +460,6 @@ describe("InstrumentationManager - inactivity-gap rotation (lazy)", () => {
     vi.useRealTimers();
   });
 
-  it("sends hangs waiting for their position before the session rotates: they happened in the old one", () => {
-    const flushPending = vi.spyOn(HangsListener.prototype, "flushPending");
-    try {
-      openGap();
-      getHook()({ type: "dom.event" });
-
-      expect(mockSetSessionId).toHaveBeenCalledTimes(1);
-      expect(flushPending).toHaveBeenCalled();
-      expect(flushPending.mock.invocationCallOrder[0]).toBeLessThan(mockSetSessionId.mock.invocationCallOrder[0]!);
-    } finally {
-      flushPending.mockRestore();
-    }
-  });
-
   it("rests the hang probe while nobody is there, and wakes it when the user is back", () => {
     const rest = vi.spyOn(HangsListener.prototype, "rest");
     const wake = vi.spyOn(HangsListener.prototype, "wake");

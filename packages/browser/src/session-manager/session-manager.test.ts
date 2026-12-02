@@ -29,7 +29,7 @@ const {
   mockIsReplayRecording,
   mockStartReplayRecording,
   mockStopReplayRecording,
-  mockDrainPending,
+  mockFlushPendingReplay,
   mockRestartReplayForConfigChange,
 } = vi.hoisted(() => {
   const session: Record<string, ReturnType<typeof vi.fn> | ((nowMs?: number) => boolean)> = {
@@ -90,7 +90,7 @@ const {
     mockIsReplayRecording: vi.fn().mockReturnValue(false),
     mockStartReplayRecording: vi.fn(),
     mockStopReplayRecording: vi.fn(),
-    mockDrainPending: vi.fn(),
+    mockFlushPendingReplay: vi.fn(),
     mockRestartReplayForConfigChange: vi.fn(),
   };
 });
@@ -127,7 +127,7 @@ vi.mock("../events/instrumentation-manager", () => ({
       isReplayRecording: mockIsReplayRecording,
       startReplayRecording: mockStartReplayRecording,
       stopReplayRecording: mockStopReplayRecording,
-      drainPending: mockDrainPending,
+      flushPendingReplay: mockFlushPendingReplay,
       restartReplayForConfigChange: mockRestartReplayForConfigChange,
     };
   }),
@@ -631,15 +631,6 @@ describe("SessionManager", () => {
       expect(sessionStateInstance.setSessionId).toHaveBeenCalledWith("test-session-id");
     });
 
-    it("drains what listeners hold back before the flush, so it goes under the old id", async () => {
-      await sessionManager.setSessionId("next-session");
-
-      expect(mockDrainPending).toHaveBeenCalledTimes(1);
-      expect(mockDrainPending.mock.invocationCallOrder[0]).toBeLessThan(
-        eventsPoolInstance.flushSync.mock.invocationCallOrder[0]!
-      );
-    });
-
     it("should flush events and use provided session ID when called with parameter", async () => {
       const customSessionId = "custom-session-id-123";
 
@@ -929,23 +920,23 @@ describe("SessionManager", () => {
       manager.destroy();
     });
 
-    it("drains what listeners hold back into the pool before the flush", () => {
+    it("drains pending replay frames into the pool before the flush", () => {
       const manager = new SessionManager(validConfig);
 
-      dispatch("pagehide");
+      dispatch("visibilitychange");
 
-      expect(mockDrainPending).toHaveBeenCalledTimes(1);
-      expect(mockDrainPending.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockFlushPendingReplay).toHaveBeenCalledTimes(1);
+      expect(mockFlushPendingReplay.mock.invocationCallOrder[0]).toBeLessThan(
         eventsPoolInstance.flush.mock.invocationCallOrder[0]!
       );
 
       manager.destroy();
     });
 
-    it("still flushes when the drain throws", () => {
+    it("still flushes when draining replay throws", () => {
       const manager = new SessionManager(validConfig);
-      mockDrainPending.mockImplementationOnce(() => {
-        throw new Error("drain failed");
+      mockFlushPendingReplay.mockImplementationOnce(() => {
+        throw new Error("replay drain failed");
       });
 
       dispatch("visibilitychange");

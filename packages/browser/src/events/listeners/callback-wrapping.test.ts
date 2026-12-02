@@ -185,9 +185,8 @@ describe("callback wrapping (errors the browser hides)", () => {
   });
 
   describe("where the browser has Long Animation Frames", () => {
-    // Those entries credit the function the browser called, so while hangs or
-    // INP attribution read them, a wrapper would make every hang and INP
-    // script point at the SDK.
+    // Those entries credit the function the browser called, so while hangs
+    // read them, a wrapper would make every hang point at the SDK.
     let savedObserver: PropertyDescriptor | undefined;
     beforeEach(() => {
       savedObserver = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
@@ -206,9 +205,9 @@ describe("callback wrapping (errors the browser hides)", () => {
       else delete (globalThis as Record<string, unknown>).PerformanceObserver;
     });
 
-    it.each([["hangs"], ["performance"]])("hands the host the app's own callbacks while %s is on", (reader) => {
+    it("hands the host the app's own callbacks while hangs is on", () => {
       const callback = () => undefined;
-      init(["exceptions", reader]);
+      init(["exceptions", "hangs"]);
 
       setTimeout(callback, HELD);
       setInterval(callback, HELD);
@@ -220,9 +219,9 @@ describe("callback wrapping (errors the browser hides)", () => {
       expect(EventTarget.prototype.addEventListener).toBe(nativeAddEventListener);
     });
 
-    it("still wraps them when neither hangs nor performance is on", () => {
+    it("still wraps them when hangs is off", () => {
       const callback = () => undefined;
-      init(["exceptions"]);
+      init(["exceptions", "performance"]);
 
       setTimeout(callback, HELD);
 

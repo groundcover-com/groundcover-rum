@@ -2,7 +2,7 @@ import type { SessionAttributes } from "@groundcover/rum-core/events/types";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import type { LocationAttributes } from "../config/types";
 import { envelopeForSnapshot, type PageSnapshot, type PageSnapshotStore } from "./page-snapshot-store";
-import { pageLockName, webLocks, whenActivated, writeTabPage } from "./page-liveness";
+import { pageLockName, webLocks, whenActivated } from "./page-liveness";
 
 /** The user's input and back/forward navigations update the snapshot at most this often. */
 export const SNAPSHOT_INTERVAL_MS = 5_000;
@@ -44,7 +44,6 @@ type State = "waiting" | "recording" | "leaving" | "cached" | "stopped";
 export class PageLifeRecorder {
   private readonly deps: PageLifeRecorderDeps;
   private readonly lockName: string;
-  private readonly startedAt = Date.now();
   private state: State = "stopped";
   // This page's lock: resolves to the function that lets it go once granted,
   // or to null when it wasn't granted while the page was recording.
@@ -70,7 +69,6 @@ export class PageLifeRecorder {
     // A prerendered page isn't shown yet: nobody can see it die.
     this.cancelActivation = whenActivated(() => {
       this.state = "recording";
-      writeTabPage(this.deps.appId, this.deps.pageId);
       this.writeNow();
     });
   }
@@ -89,16 +87,9 @@ export class PageLifeRecorder {
     this.detach();
   }
 
-  /** The envelope changed (the user, the session id): record it soon, or now. */
-  touch(immediately = false): void {
-    if (immediately) this.writeNow();
-    else this.scheduleWrite();
-  }
-
-  /** The user was cleared: every page's snapshot goes, dead pages' too, and this page records again without them. */
-  forgetUser(): void {
-    this.deps.store.removeAll();
-    this.writeNow();
+  /** The envelope changed (the user, the session id): record it soon. */
+  touch(): void {
+    this.scheduleWrite();
   }
 
   // After the current task, and no sooner than 5 s after the last write.
@@ -129,11 +120,9 @@ export class PageLifeRecorder {
 
   private snapshot(): PageSnapshot {
     return {
-      v: 1,
       pageId: this.deps.pageId,
       session: envelopeForSnapshot(this.deps.envelope()),
       view: this.deps.view(),
-      startedAt: this.startedAt,
       lastSeenAt: Date.now(),
       visible: document.visibilityState !== "hidden",
     };
@@ -212,8 +201,6 @@ export class PageLifeRecorder {
   private onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted || this.state !== "cached") return;
     this.state = "recording";
-    // Back in this tab: its latest page again.
-    writeTabPage(this.deps.appId, this.deps.pageId);
     this.writeNow();
   };
 
