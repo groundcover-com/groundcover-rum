@@ -17,6 +17,7 @@ import { positionFromEntry, ScriptPositions, type ScriptPosition } from "../hang
 import { APP_HANG, hangAttributes, hangMessage, routeOf, type HangReport } from "../hangs/hang-event";
 import { HiddenIntervals } from "../hangs/hidden-intervals";
 import { DialogPauses } from "../hangs/dialog-pauses";
+import { PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
 
 /** No more than this many hangs per session: a page that hangs on every click says so in ten. */
 export const MAX_HANGS_PER_SESSION = 10;
@@ -36,7 +37,8 @@ type PendingHang = { report: HangReport; timer: ReturnType<typeof setTimeout>; s
 // Main-thread hangs, sent as `AppHang` exceptions. Where the browser has Long
 // Animation Frames (Chrome, Edge), each frame whose code kept the thread
 // busy for at least `options.hangThresholdMs` is one hang, credited to the
-// script that ran longest in it.
+// script that ran longest in it. Elsewhere (Safari, Firefox) a 1-second timer
+// probe measures how late it runs instead: the same event, with no script.
 export class HangsListener extends BaseListener {
   private readonly sessionId: () => string;
   private readonly positions = new ScriptPositions();
@@ -44,6 +46,7 @@ export class HangsListener extends BaseListener {
   private readonly hidden = new HiddenIntervals();
   private readonly dialogs = new DialogPauses();
   private stopObserving: (() => void) | null = null;
+  private probe: TimerGapProbe | null = null;
   private active = false;
   // Used when sessionStorage can't be: the count then holds for this page only.
   private memoryCount: { sessionId: string; count: number } | null = null;
@@ -60,12 +63,22 @@ export class HangsListener extends BaseListener {
     this.stopObserving = observeLongAnimationFrames((entries) => {
       for (const entry of entries) this.handleEvent(entry);
     });
+    if (!this.stopObserving && TimerGapProbe.canRun()) {
+      this.probe = new TimerGapProbe({
+        onGap: this.handleTimerGap,
+        dialogMs: (start, end) => this.dialogs.overlapMs(start, end),
+        wasHidden: (start, end) => this.hidden.overlaps(start, end),
+      });
+      this.probe.start();
+    }
   }
 
   destroy(): void {
     this.active = false;
     this.stopObserving?.();
     this.stopObserving = null;
+    this.probe?.stop();
+    this.probe = null;
     this.hidden.stop();
     this.dialogs.stop();
     for (const hang of this.pending) clearTimeout(hang.timer);
@@ -82,9 +95,7 @@ export class HangsListener extends BaseListener {
       // open dialogs counts too.
       const dialogMs = this.dialogs.overlapMs(entry.startTime, end);
       const blocked = blockedMs(entry, dialogMs);
-      const options = this.config.getConfig()?.options as Partial<SDKOptions> | undefined;
-      const threshold = resolveHangThresholdMs(options?.hangThresholdMs);
-      if (blocked < threshold) return;
+      if (blocked < this.thresholdMs()) return;
       // Work a background tab did isn't a hang anyone saw.
       if (this.hidden.overlaps(entry.startTime, end)) return;
       const heaviest = heaviestScript(entry);
@@ -103,12 +114,35 @@ export class HangsListener extends BaseListener {
     }
   }
 
+  /** A tick of the timer probe that ran late. */
+  handleTimerGap = (gap: TimerGap): void => {
+    if (!this.active) return;
+    try {
+      // The probe can't measure under its interval, so a lower threshold acts as that.
+      const threshold = Math.max(this.thresholdMs(), PROBE_PRECISION_MS);
+      if (gap.lateMs < threshold) return;
+      this.report({
+        detector: "timer-gap",
+        startedAtMs: timeOrigin() + gap.dueAtMs,
+        blockedMs: gap.lateMs,
+        precisionMs: PROBE_PRECISION_MS,
+      });
+    } catch (error) {
+      handleError(error);
+    }
+  };
+
   /**
    * Sends the hangs still waiting for their position, without one. Called as
    * the page is hidden or left, before the SDK's last send.
    */
   flushPending(): void {
     for (const hang of [...this.pending]) hang.settle(null);
+  }
+
+  private thresholdMs(): number {
+    const options = this.config.getConfig()?.options as Partial<SDKOptions> | undefined;
+    return resolveHangThresholdMs(options?.hangThresholdMs);
   }
 
   private report(report: HangReport): void {

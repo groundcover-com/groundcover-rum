@@ -12,8 +12,10 @@ import { eventsOf, playgroundUrl, startCollector, type Collector, type ReceivedE
  * stub records what arrived.
  *
  * web-vitals reads an interaction in an idle callback, and a page hidden before
- * that callback runs reports no INP. So a spec waits for the page to go idle
- * once after the click: its own idle callback runs after web-vitals'.
+ * that callback runs reports no INP. So after the click a spec waits until the
+ * page has the click's timing entry (web-vitals got it in an earlier task, and
+ * queued its idle callback then), then for an idle callback of its own, which
+ * runs after web-vitals'.
  */
 const ATTRIBUTION = "performance_metric_attribution.";
 
@@ -25,8 +27,20 @@ test.afterEach(async () => {
   await collector.close();
 });
 
-const idle = (page: Page): Promise<unknown> =>
-  page.evaluate(() => new Promise((resolve) => (window.requestIdleCallback ?? setTimeout)(resolve)));
+const interactionSettled = (page: Page): Promise<unknown> =>
+  page.evaluate(async () => {
+    await new Promise<void>((resolve) => {
+      const timeout = setTimeout(resolve, 5_000);
+      new PerformanceObserver((list, observer) => {
+        if (list.getEntries().some((entry) => (entry as PerformanceEventTiming).interactionId)) {
+          observer.disconnect();
+          clearTimeout(timeout);
+          resolve();
+        }
+      }).observe({ type: "event", buffered: true, durationThreshold: 16 } as PerformanceObserverInit);
+    });
+    await new Promise((resolve) => (window.requestIdleCallback ?? setTimeout)(resolve));
+  });
 
 const vitals = (): ReceivedEvent[] => eventsOf(collector.batches, "performance");
 const vital = (name: string): ReceivedEvent | undefined =>
@@ -46,7 +60,7 @@ test("INP says which element was slow, how its time was spent, and which scripts
   // The handler blocks for 300 ms, then React re-renders.
   await page.locator("#slow-click").click();
   await expect(page.locator("#slow-click")).toContainText("(1)");
-  await idle(page);
+  await interactionSettled(page);
   await page.goto("about:blank");
 
   await expect.poll(() => vital("INP"), { message: "INP should arrive", timeout: 15_000 }).toBeTruthy();

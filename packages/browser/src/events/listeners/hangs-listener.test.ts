@@ -279,3 +279,152 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(JSON.stringify(hangs()[0]!.attributes)).not.toContain("secret");
   });
 });
+
+describe("HangsListener (timer probe, where there are no Long Animation Frames)", () => {
+  const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
+  // The probe's clocks, moved by hand: a block is both jumping forward while
+  // the timer can't fire.
+  let perf: number;
+  let wall: number;
+  let addEvent: ReturnType<typeof vi.fn>;
+  let config: ConfigManager;
+  let listener: HangsListener;
+
+  class ObserverWithoutFrames {
+    static supportedEntryTypes = ["longtask", "event"];
+    observe() {}
+    disconnect() {}
+  }
+
+  const start = (options: Record<string, unknown> = {}) => {
+    config = new ConfigManager();
+    config.initialize({ appId: "app", options: { enabledEvents: ["hangs"], ...options } } as never);
+    listener = new HangsListener(
+      { config, eventsPool: { addEvent } as unknown as EventsPool, enricher: new EventEnricher() },
+      { sessionId: () => "session-a" }
+    );
+    listener.initialize();
+  };
+
+  // A tick that runs `elapsedMs` after it was due to start: the main thread
+  // was blocked for the part over 1 s.
+  const tick = (elapsedMs: number) => {
+    perf += elapsedMs;
+    wall += elapsedMs;
+    vi.advanceTimersByTime(1_000);
+  };
+
+  const hangs = (): BaseEvent[] =>
+    addEvent.mock.calls.map(([event]) => event as BaseEvent).filter((event) => event.attributes?.error_type === "AppHang");
+
+  beforeEach(() => {
+    Object.defineProperty(globalThis, "PerformanceObserver", {
+      value: ObserverWithoutFrames,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(document, "readyState", { value: "complete", configurable: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    perf = 20_000;
+    wall = 1_700_000_000_000;
+    vi.spyOn(performance, "now").mockImplementation(() => perf);
+    vi.spyOn(Date, "now").mockImplementation(() => wall);
+    window.location.href = "https://app.example.com/orders/1234";
+    sessionStorage.clear();
+    addEvent = vi.fn();
+  });
+
+  afterEach(() => {
+    listener?.destroy();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetHangThresholdWarningForTests();
+    delete (document as unknown as Record<string, unknown>).readyState;
+    if (savedObserver) Object.defineProperty(globalThis, "PerformanceObserver", savedObserver);
+    else delete (globalThis as Record<string, unknown>).PerformanceObserver;
+  });
+
+  it("sends a 3 s block as an AppHang from the probe, with no frames and its precision", () => {
+    start();
+    tick(4_000);
+
+    const [hang, ...rest] = hangs();
+    expect(rest).toHaveLength(0);
+    expect(hang).toMatchObject({
+      type: "exception",
+      attributes: {
+        error_type: "AppHang",
+        error_handled: false,
+        error_message: "Main thread blocked for 3000ms",
+        error_fingerprint: "AppHang:timer:/orders/#:3s",
+        "error_metadata.detector": "timer-gap",
+        "error_metadata.precision_ms": 1_000,
+        "error_metadata.hang_duration_ms": 3_000,
+      },
+    });
+    expect(hang!.attributes!.error_stacktrace).toEqual([]);
+    expect(hang!.attributes).not.toHaveProperty("error_metadata.scripts");
+    // When the tick was due: the block had started by then.
+    expect(hang!.timestamp).toBe(Math.round((performance.timeOrigin + 21_000) * 1e6));
+  });
+
+  it("doesn't send a block under the 2 s default", () => {
+    start();
+    tick(2_900);
+    expect(hangs()).toHaveLength(0);
+  });
+
+  it("treats a hangThresholdMs under 1000 as 1000, the finest the probe can measure", () => {
+    start({ hangThresholdMs: 250 });
+    tick(1_900);
+    expect(hangs()).toHaveLength(0);
+    tick(2_000);
+    expect(hangs()).toHaveLength(1);
+  });
+
+  it("leaves time in an alert() out", () => {
+    start();
+    const alert = vi.fn(() => {
+      perf += 3_000;
+      wall += 3_000;
+    });
+    Object.defineProperty(window, "alert", { value: alert, writable: true, configurable: true });
+    listener.destroy();
+    start();
+    window.alert("Saved");
+    tick(1_000);
+    expect(alert).toHaveBeenCalled();
+    expect(hangs()).toHaveLength(0);
+  });
+
+  it("stops the probe on destroy()", () => {
+    start();
+    listener.destroy();
+    tick(4_000);
+    expect(hangs()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("HangsListener where there are Long Animation Frames", () => {
+  it("doesn't start the timer probe", () => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
+    Object.defineProperty(globalThis, "PerformanceObserver", { value: FakeObserver, writable: true, configurable: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const config = new ConfigManager();
+      config.initialize({ appId: "app", options: { enabledEvents: ["hangs"] } } as never);
+      const listener = new HangsListener(
+        { config, eventsPool: { addEvent: vi.fn() } as unknown as EventsPool, enricher: new EventEnricher() },
+        { sessionId: () => "session-a" }
+      );
+      listener.initialize();
+      expect(vi.getTimerCount()).toBe(0);
+      listener.destroy();
+    } finally {
+      vi.useRealTimers();
+      if (saved) Object.defineProperty(globalThis, "PerformanceObserver", saved);
+      else delete (globalThis as Record<string, unknown>).PerformanceObserver;
+    }
+  });
+});
