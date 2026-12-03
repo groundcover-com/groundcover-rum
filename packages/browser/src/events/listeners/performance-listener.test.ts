@@ -7,11 +7,8 @@ import type { BaseEvent } from "@groundcover/rum-core/events/types";
 // The callbacks the listener hands web-vitals, so a test reports a metric as
 // web-vitals would.
 const reporters = vi.hoisted(() => ({} as Record<string, (metric: unknown) => void>));
-// And the options it hands them.
-const reportOptions = vi.hoisted(() => ({} as Record<string, Record<string, unknown> | undefined>));
-const register = vi.hoisted(() => (name: string) => (callback: (metric: unknown) => void, options?: Record<string, unknown>) => {
+const register = vi.hoisted(() => (name: string) => (callback: (metric: unknown) => void) => {
   reporters[name] = callback;
-  reportOptions[name] = options;
 });
 vi.mock("web-vitals/onCLS.js", () => ({ onCLS: register("CLS") }));
 vi.mock("web-vitals/onLCP.js", () => ({ onLCP: register("LCP") }));
@@ -41,19 +38,22 @@ const inp = {
 
 describe("PerformanceListener", () => {
   let addEvent: ReturnType<typeof vi.fn>;
+  let listener: PerformanceListener;
 
   beforeEach(() => {
     addEvent = vi.fn();
     const config = new ConfigManager();
     config.initialize({ appId: "app", options: { enabledEvents: ["performance"] } } as never);
-    new PerformanceListener({
+    listener = new PerformanceListener({
       config,
       eventsPool: { addEvent } as unknown as EventsPool,
       enricher: new EventEnricher(),
-    }).initialize();
+    });
+    listener.initialize();
   });
 
   afterEach(() => {
+    listener.destroy();
     vi.restoreAllMocks();
     document.body.innerHTML = "";
     history.replaceState(null, "", "/");
@@ -79,20 +79,32 @@ describe("PerformanceListener", () => {
     });
   });
 
-  it("sends the control and page the hook described when the interaction ran", () => {
-    const generateTarget = reportOptions.INP!.generateTarget as (node: Node | null) => string | undefined;
+  it("sends the control and page of the input, not of the moment INP is reported", () => {
     history.replaceState(null, "", "/logs");
-    document.body.innerHTML = `<button id="run" aria-label="Run query">Run</button>`;
-    const interactionTarget = generateTarget(document.querySelector("button"));
-    history.replaceState(null, "", "/traces");
+    document.body.innerHTML = `<a href="/traces" class="nav-link"><span>Traces</span></a>`;
+    const pointerdown = new Event("pointerdown", { bubbles: true });
+    document.querySelector("span")!.dispatchEvent(pointerdown);
+    // The click navigates and the link leaves the page before INP is reported.
+    history.pushState(null, "", "/traces");
+    document.body.innerHTML = "";
 
-    reporters.INP!({ ...inp, attribution: { ...inp.attribution, interactionTarget } });
+    reporters.INP!({ ...inp, attribution: { ...inp.attribution, interactionTime: pointerdown.timeStamp } });
 
     expect(sent().attributes).toMatchObject({
-      "performance_metric_attribution.interaction_target": "#run",
-      "performance_metric_attribution.interaction_target_role": "button",
-      "performance_metric_attribution.interaction_target_name": "Run query",
+      "performance_metric_attribution.interaction_target": "a.nav-link",
+      "performance_metric_attribution.interaction_target_role": "link",
+      "performance_metric_attribution.interaction_target_name": "Traces",
       "performance_metric_attribution.interaction_path": "/logs",
+    });
+  });
+
+  it("falls back to web-vitals' selector for an input from before the SDK started", () => {
+    reporters.INP!(inp);
+
+    expect(sent().attributes).toMatchObject({
+      "performance_metric_attribution.interaction_target": "html>body>div#root>button#slow-click",
+      "performance_metric_attribution.interaction_target_role": "",
+      "performance_metric_attribution.interaction_path": "",
     });
   });
 
@@ -115,7 +127,7 @@ describe("PerformanceListener", () => {
           entry: {
             invoker: "IMG[src=https://cdn.example.com/a.png?token=abc].onload",
             invokerType: "event-listener",
-            sourceURL: "https://app.example.com/assets/index.js",
+            sourceURL: "https://app.example.com/assets/index.js?token=xyz",
             sourceFunctionName: "onLoad",
             sourceCharPosition: 1234,
           },
@@ -128,13 +140,15 @@ describe("PerformanceListener", () => {
     const attributes = sent().attributes!;
     expect(attributes).toMatchObject({
       "performance_metric_attribution.longest_script.invoker_type": "event-listener",
-      "performance_metric_attribution.longest_script.source_url": "https://app.example.com/assets/index.js",
       "performance_metric_attribution.longest_script.source_function": "onLoad",
       "performance_metric_attribution.longest_script.source_char_position": 1234,
       "performance_metric_attribution.longest_script.duration_ms": 281,
       "performance_metric_attribution.longest_script.subpart": "processing-duration",
     });
     expect(attributes["performance_metric_attribution.longest_script.invoker"]).not.toContain("abc");
+    expect(attributes["performance_metric_attribution.longest_script.source_url"]).toMatch(
+      /^https:\/\/app\.example\.com\/assets\/index\.js\?token=(?!xyz)/
+    );
   });
 
   it("leaves out what web-vitals didn't measure", () => {

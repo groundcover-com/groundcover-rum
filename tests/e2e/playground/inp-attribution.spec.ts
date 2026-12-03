@@ -9,7 +9,8 @@ import {
 } from "./collector";
 
 /**
- * INP carries what caused it: the control and the page it was on, when it
+ * INP carries what caused it: the control and the page it was on (as they were
+ * at the input, even when the click navigates or removes the control), when it
  * started, the kind of input, the three phases (input delay, processing,
  * presentation) and, with Long Animation Frames, the script that ran longest.
  *
@@ -95,4 +96,39 @@ test("INP says which element was slow and how its time was spent", async ({ page
     });
     expect(attributes[`${ATTRIBUTION}longest_script.duration_ms`]).toBeGreaterThanOrEqual(250);
   }
+});
+
+test("INP keeps the control and page of a click that navigates and removes the control", async ({ page }) => {
+  await openPlayground(page, collector);
+  test.skip(
+    !(await page.evaluate(() => "PerformanceEventTiming" in window && "interactionId" in PerformanceEventTiming.prototype)),
+    "this browser doesn't report interactions, so there's no INP"
+  );
+  const path = new URL(page.url()).pathname;
+  // A menu item, say: slow, then it changes the route and goes away.
+  await page.evaluate(() => {
+    const item = document.createElement("button");
+    item.id = "slow-nav";
+    item.textContent = "Open traces";
+    item.addEventListener("click", () => {
+      const end = performance.now() + 300;
+      while (performance.now() < end) {}
+      history.pushState(null, "", "/moved-on");
+      item.remove();
+    });
+    document.body.appendChild(item);
+  });
+
+  await page.locator("#slow-nav").click();
+  await expect(page.locator("#slow-nav")).toHaveCount(0);
+  await interactionSettled(page);
+  await page.goto("about:blank");
+
+  await expect.poll(() => vital("INP"), { message: "INP should arrive", timeout: 15_000 }).toBeTruthy();
+  expect(vital("INP")!.attributes).toMatchObject({
+    [`${ATTRIBUTION}interaction_target`]: "#slow-nav",
+    [`${ATTRIBUTION}interaction_target_role`]: "button",
+    [`${ATTRIBUTION}interaction_target_name`]: "Open traces",
+    [`${ATTRIBUTION}interaction_path`]: path,
+  });
 });

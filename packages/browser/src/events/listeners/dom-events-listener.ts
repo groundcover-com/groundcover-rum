@@ -14,7 +14,7 @@ import {
   shouldMaskTarget,
 } from "@/common/accessibility";
 import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
-import { elementSelector, STRUCTURAL_ATTRIBUTES } from "@/common/element-selector";
+import { cssIdentifier, cssStringValue } from "@/common/css-escape";
 
 export class DomEventsListener extends BaseListener {
   private eventHandlers: { type: string; handler: EventListener }[] = [];
@@ -85,7 +85,12 @@ export class DomEventsListener extends BaseListener {
     // those sensitive values don't leak through the selector while the matching
     // a11y fields are masked to "*".
     const selector = target
-      ? elementSelector(target, shouldMask ? { priorityAttributes: STRUCTURAL_ATTRIBUTES } : {})
+      ? this.generateSelector(
+          target,
+          shouldMask
+            ? { priorityAttributes: ["id", "class", "name", "type"] }
+            : {}
+        )
       : "";
     const keyCode = this.getKeyCode(event as KeyboardEvent, shouldMask);
     // The element's own text label — computed once and reused for both the `text`
@@ -183,4 +188,111 @@ export class DomEventsListener extends BaseListener {
 
     return null;
   };
+
+  generateSelector(
+    element: Element | null,
+    options: {
+      root?: Element;
+      maxAttempts?: number;
+      priorityAttributes?: string[];
+    } = {}
+  ): string {
+    if (
+      !element ||
+      !element.nodeType ||
+      element.nodeType !== Node.ELEMENT_NODE
+    ) {
+      return "";
+    }
+
+    const root = options.root || document.body || document.documentElement;
+    const maxAttempts = options.maxAttempts || 10;
+    const priorityAttributes = options.priorityAttributes || [
+      "id",
+      "class",
+      "name",
+      "aria-label",
+      "type",
+      "title",
+      "alt",
+    ];
+
+    if (getElementTagName(element).toLowerCase() === "html") {
+      return "html";
+    }
+
+    let selector = "";
+    let attempts = 0;
+    let currentElement: Element | null = element;
+    const selectorParts: string[] = [];
+
+    while (
+      currentElement &&
+      currentElement !== root &&
+      currentElement !== document.documentElement &&
+      attempts < maxAttempts
+    ) {
+      let elementSelector = getElementTagName(currentElement).toLowerCase();
+
+      try {
+        const id = currentElement.getAttribute("id");
+        if (id && /^[a-zA-Z][\w-]*$/.test(id)) {
+          return `#${id}`;
+        }
+
+        if (currentElement.classList?.length) {
+          const safeClasses = Array.from(currentElement.classList)
+            .filter((c) => c && typeof c === "string")
+            .map((c) => `.${cssIdentifier(c)}`);
+
+          if (safeClasses.length) {
+            elementSelector += safeClasses.join("");
+          }
+        }
+
+        for (const attr of priorityAttributes) {
+          if (attr === "id" || attr === "class") continue;
+
+          try {
+            const value = currentElement.getAttribute(attr);
+            if (value) {
+              elementSelector += `[${attr}="${cssStringValue(value)}"]`;
+            }
+            // eslint-disable-next-line @typescript-eslint/no-unused-vars
+          } catch (error) {
+            // skip this attribute if there's an error
+          }
+        }
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      } catch (error) {
+        elementSelector = getElementTagName(currentElement).toLowerCase() || "*";
+      }
+
+      selectorParts.unshift(elementSelector || "*");
+      selector = selectorParts.join(" > ");
+
+      try {
+        const matches = root.querySelectorAll(selector);
+        if (matches.length === 1) {
+          return selector;
+        }
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      } catch (error) {
+        selectorParts.shift();
+        selector = selectorParts.join(" > ");
+      }
+
+      try {
+        currentElement = currentElement.parentElement;
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      } catch (error) {
+        break;
+      }
+
+      attempts++;
+    }
+
+    // Return what we hav  or fallback to a safe value
+    return selector || "*";
+  }
 }

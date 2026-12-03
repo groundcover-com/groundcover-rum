@@ -61,11 +61,13 @@ const URL_IN_TEXT = /\b(?:https?|wss?):\/\/[^\s\])"'<>]*/gi;
 const INLINE_DATA = /\b(?:data|blob):[^\s\])"'<>]*/gi;
 
 /**
- * An invoker as safe to send. It can hold a URL (`IMG[src=https://...].onload`,
- * a script's address): query strings are redacted as the page URL's are, and
- * the content of a data: or blob: URL is dropped.
+ * A script's invoker or URL as safe to send. Either can hold a URL
+ * (`IMG[src=https://...].onload`, a script's address): query strings are
+ * redacted as the page URL's are, and the content of a data: or blob: URL is
+ * dropped. (A hang's stack frame keeps the script's URL as is, as an
+ * exception's frames do, for source maps.)
  */
-export function safeInvoker(invoker: string, privacy: EffectivePrivacy): string {
+export function safeScriptText(invoker: string, privacy: EffectivePrivacy): string {
   const urlOpts = { sensitiveKeys: privacy.sensitiveKeys, redact: privacy.redact, kind: "query" as const };
   let text = invoker.replace(INLINE_DATA, (match) => `${match.slice(0, match.indexOf(":") + 1)}…`);
   if (privacy.shouldMaskNetworkQueryParams) {
@@ -111,14 +113,14 @@ export function hangAttributes(
     metadata.paused_ms = roundedMs(report.pausedMs) ?? 0;
     metadata.blocking_duration_ms = roundedMs(report.blockingDurationMs);
     metadata.position = context.position?.source ?? "none";
-    // The longest few, longest first. Invokers can hold URLs: redacted as the page URL's are.
+    // The longest few, longest first. Invokers and URLs: redacted as the page URL's are.
     metadata.scripts = [...(report.scripts ?? [])]
       .sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0))
       .slice(0, MAX_SCRIPTS)
       .map((script) => ({
-        invoker: safeInvoker(script.invoker ?? "", context.privacy),
+        invoker: safeScriptText(script.invoker ?? "", context.privacy),
         invoker_type: script.invokerType ?? "",
-        source_url: script.sourceURL ?? "",
+        source_url: safeScriptText(script.sourceURL ?? "", context.privacy),
         source_function: script.sourceFunctionName ?? "",
         source_char_position: script.sourceCharPosition ?? -1,
         duration_ms: roundedMs(script.duration) ?? 0,

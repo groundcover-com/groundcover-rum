@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolvePrivacy } from "@groundcover/rum-core/privacy/config";
-import { hangAttributes, routeOf, safeInvoker, type HangReport } from "./hang-event";
+import { hangAttributes, routeOf, safeScriptText, type HangReport } from "./hang-event";
 
 const MASKED = resolvePrivacy({});
 const ALLOW = resolvePrivacy({ privacy: { level: "allow" } } as never);
@@ -44,10 +44,10 @@ describe("routeOf", () => {
   });
 });
 
-describe("safeInvoker", () => {
+describe("safeScriptText", () => {
   it("redacts sensitive query values in a URL inside the invoker", () => {
     const invoker = "IMG[src=https://cdn.example.com/a.png?token=abc123&w=2].onload";
-    const safe = safeInvoker(invoker, MASKED);
+    const safe = safeScriptText(invoker, MASKED);
     expect(safe).not.toContain("abc123");
     expect(safe).toContain("w=2");
     expect(safe.startsWith("IMG[src=https://cdn.example.com/a.png?")).toBe(true);
@@ -55,15 +55,15 @@ describe("safeInvoker", () => {
 
   it("leaves URLs as they are when privacy allows", () => {
     const invoker = "IMG[src=https://cdn.example.com/a.png?token=abc123].onload";
-    expect(safeInvoker(invoker, ALLOW)).toBe(invoker);
+    expect(safeScriptText(invoker, ALLOW)).toBe(invoker);
   });
 
   it("drops the content of a data: URL", () => {
-    expect(safeInvoker("IMG[src=data:image/png;base64,iVBORw0KGgo].onload", ALLOW)).toBe("IMG[src=data:…].onload");
+    expect(safeScriptText("IMG[src=data:image/png;base64,iVBORw0KGgo].onload", ALLOW)).toBe("IMG[src=data:…].onload");
   });
 
   it("caps its length", () => {
-    expect(safeInvoker(`DIV#${"a".repeat(1_000)}.onclick`, MASKED).length).toBe(300);
+    expect(safeScriptText(`DIV#${"a".repeat(1_000)}.onclick`, MASKED).length).toBe(300);
   });
 });
 
@@ -120,6 +120,18 @@ describe("hangAttributes", () => {
       forced_style_and_layout_ms: 21,
     });
     expect(sent[1]).toMatchObject({ paused_ms: 0, forced_style_and_layout_ms: 0, source_char_position: -1 });
+  });
+
+  it("redacts a script URL's query in the scripts, but keeps the frame's file as is for source maps", () => {
+    const heaviest = { duration: 3_051, invoker: "s", sourceURL: "https://app.example.com/a.js?token=abc123" };
+    const attributes = hangAttributes(frameReport({ scripts: [heaviest], heaviest }), {
+      route: "/",
+      privacy: MASKED,
+      position: null,
+    });
+    const [script] = attributes.error_metadata!.scripts as Array<Record<string, unknown>>;
+    expect(script!.source_url).not.toContain("abc123");
+    expect(attributes.error_stacktrace?.[0]?.filename).toBe("https://app.example.com/a.js?token=abc123");
   });
 
   it("sends the frame without a position when there is none", () => {

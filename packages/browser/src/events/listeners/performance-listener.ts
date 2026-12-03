@@ -13,19 +13,25 @@ import { BaseEvent } from "@groundcover/rum-core/events/types";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import { truncate } from "@groundcover/rum-core/common/text";
 import { epochMs } from "@/common/clock";
-import { describeInpTarget, parseInpTarget } from "../inp/inp-target";
-import { safeInvoker } from "../hangs/hang-event";
+import { InteractionLog, type InteractionTarget } from "../inp/interaction-log";
+import { safeScriptText } from "../hangs/hang-event";
 
 export class PerformanceListener extends BaseListener {
+  private interactions: InteractionLog | null = null;
+
   initialize() {
+    this.interactions = new InteractionLog(this.config);
+    this.interactions.start();
     onCLS(this.handleEvent);
     onLCP(this.handleEvent);
     onFCP(this.handleEvent);
     onTTFB(this.handleEvent);
-    onINP(this.handleEvent, { generateTarget: describeInpTarget(this.config) });
+    onINP(this.handleEvent);
   }
 
   destroy() {
+    this.interactions?.stop();
+    this.interactions = null;
   }
 
   handleEvent = (metric: Metric | INPMetricWithAttribution) => {
@@ -48,9 +54,19 @@ export class PerformanceListener extends BaseListener {
       // Which control on which page, when, what kind of input, where the time
       // went (waiting to start, running the handlers, drawing the next frame),
       // and the script that ran longest in it. The event itself is sent when
-      // INP is reported, often later and on another page.
+      // INP is reported, often later and on another page, so the control and
+      // page come from the input itself; web-vitals' own selector stands in
+      // for an input from before the SDK started.
       const { attribution } = metric;
-      const target = parseInpTarget(attribution.interactionTarget);
+      const privacy = this.config.getPrivacy();
+      const recorded =
+        attribution.interactionTime !== undefined ? this.interactions?.at(attribution.interactionTime) : undefined;
+      const target: InteractionTarget = recorded ?? {
+        selector: attribution.interactionTarget ?? "",
+        role: "",
+        name: "",
+        path: "",
+      };
       const script = attribution.longestScript;
       event.performance_metric_attribution = {
         interaction_target: truncate({ text: target.selector, maxLength: 200 }),
@@ -68,9 +84,9 @@ export class PerformanceListener extends BaseListener {
         ...(script
           ? {
               longest_script: {
-                invoker: safeInvoker(script.entry.invoker ?? "", this.config.getPrivacy()),
+                invoker: safeScriptText(script.entry.invoker ?? "", privacy),
                 invoker_type: script.entry.invokerType ?? "",
-                source_url: script.entry.sourceURL ?? "",
+                source_url: safeScriptText(script.entry.sourceURL ?? "", privacy),
                 source_function: script.entry.sourceFunctionName ?? "",
                 source_char_position: script.entry.sourceCharPosition ?? -1,
                 duration_ms: Math.round(script.intersectingDuration),
