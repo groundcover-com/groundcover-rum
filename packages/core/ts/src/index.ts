@@ -13,6 +13,7 @@ export * from "./events/types";
 // Configuration
 export * from "./config/types";
 export * from "./config/constants";
+export { isEventEnabled } from "./config/enabled-events";
 export { SDKConfig, type ConfigExtension } from "./config/sdk-config";
 export { ConfigManager } from "./config/config-manager";
 
@@ -75,6 +76,8 @@ export {
 } from "./events/errors/shape-error";
 export { coerceToError, capturedError, className } from "./events/errors/coerce-error";
 export { isIgnoredError, type IgnoreErrorInput } from "./events/errors/ignore-errors";
+export { APP_HANG, hangMessage, bucketDuration } from "./events/errors/hang";
+export { applyHooksOutsidePool, sendConfirmed } from "./events/out-of-pool";
 
 // Transport
 export {

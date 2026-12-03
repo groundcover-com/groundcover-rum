@@ -19,19 +19,28 @@ import {
   fromHiddenScriptsOnly,
   takeLastRethrown,
 } from "./callback-wrapping";
+import { supportsLongAnimationFrames } from "../hangs/long-animation-frames";
 
 // Uncaught errors and unhandled rejections from the window listeners, and
 // whatever the app passes to captureException. The two entries stay apart:
 // the listeners report only real error and rejection events, while
 // captureException accepts any value. While live, the app's timer, animation
 // frame and listener callbacks are wrapped, so an error the browser hides can
-// still be reported (see callback-wrapping.ts).
+// still be reported (see callback-wrapping.ts), in browsers without Long
+// Animation Frames (see initialize).
 export class ErrorsEventsListener extends BaseListener {
   initialize() {
     _globalThis?.addEventListener("error", this.handleEvent);
     _globalThis?.addEventListener("unhandledrejection", this.handleEvent);
     // After the window listeners above, so they aren't wrapped themselves.
-    enableCallbackWrapping(this);
+    //
+    // Only in browsers without Long Animation Frames. Those entries credit the
+    // function the browser called, so there a wrapper would take the credit for
+    // every app callback: in the SDK's hangs, and in anything else on the page
+    // that reads them. Those browsers (Chromium) show the errors of a script
+    // loaded with crossorigin in full; what they lose is an error thrown inside
+    // a script loaded without it, even when the app's own callback called in.
+    if (!supportsLongAnimationFrames()) enableCallbackWrapping(this);
   }
 
   destroy() {

@@ -485,7 +485,6 @@ export class NetworkEventsListener extends BaseListener {
         if (!this.active) {
           return originalFetch.apply(globalThis, args);
         }
-
         const startTime = Date.now();
 
         let [input, init] = args;

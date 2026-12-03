@@ -15,6 +15,7 @@ export class NavigationListener extends BaseListener {
   private patches = new PatchSet();
   private isInitialized: boolean = false;
   private isAutomaticNavigationEnabled: boolean = false;
+  private readonly onRouteChange: (() => void) | undefined;
 
   private activeNavigation: {
     page_url: string;
@@ -32,9 +33,10 @@ export class NavigationListener extends BaseListener {
     this.handleLocationChange();
   };
 
-  constructor(deps: ListenerDeps, { isEnabled }: { isEnabled: boolean }) {
+  constructor(deps: ListenerDeps, { isEnabled, onRouteChange }: { isEnabled: boolean; onRouteChange?: () => void }) {
     super(deps);
-    
+    this.onRouteChange = onRouteChange;
+
     if (this.isInBrowserEnvironment() && isEnabled) {
       try {
         this.isAutomaticNavigationEnabled = isEnabled;
@@ -248,6 +250,7 @@ export class NavigationListener extends BaseListener {
       if (newUrl.pathname !== currentUrl.pathname || 
           (isHashRoutingChange && newUrl.hash !== currentUrl.hash)) {
         this.currentUrl = _globalThis.location.href;
+        this.onRouteChange?.();
         this.handleEvent();
       }
     } catch (error) {

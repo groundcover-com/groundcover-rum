@@ -14,7 +14,7 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
 
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "module": "esnext",
     "outDir": "dist",
     "sourceMap": true,

@@ -2,20 +2,18 @@
 // injected dependencies. This module is browser-only by design — the React
 // Native package provides its own equivalents (AsyncStorage, device metadata,
 // current screen/route).
-import { PlatformStorage } from "@groundcover/rum-core/common/storage";
 import { LocationAttributes } from "@/config/types";
 import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
 import { _globalThis } from "../common/global";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 
-// sessionStorage-backed storage. Accessing `sessionStorage` itself can throw
-// (sandboxed iframes) — degrade to null so SafeStorage runs memory-only.
-export function getSessionStoragePlatform(): PlatformStorage | null {
+// sessionStorage (this tab's session), or localStorage (what any later page of
+// the app on this origin must read: crash snapshots). Reaching either can throw
+// (sandboxed iframes): null then, so SafeStorage runs memory-only.
+export function webStorage(name: "sessionStorage" | "localStorage"): Storage | null {
   try {
-    return typeof globalThis.sessionStorage !== "undefined"
-      ? globalThis.sessionStorage
-      : null;
+    return globalThis[name] ?? null;
   } catch {
     return null;
   }
