@@ -59,9 +59,9 @@ export class PerformanceListener extends BaseListener {
       // for an input from before the SDK started.
       const { attribution } = metric;
       const privacy = this.config.getPrivacy();
-      const recorded =
-        attribution.interactionTime !== undefined ? this.interactions?.at(attribution.interactionTime) : undefined;
-      const target: InteractionTarget = recorded ?? {
+      const time = attribution.interactionTime;
+      const recorded = time !== undefined ? this.interactions?.at(time) : undefined;
+      const target: InteractionTarget = recorded?.target ?? {
         selector: attribution.interactionTarget ?? "",
         role: "",
         name: "",
@@ -73,9 +73,7 @@ export class PerformanceListener extends BaseListener {
         interaction_target_role: target.role,
         interaction_target_name: target.name,
         interaction_path: target.path,
-        ...(attribution.interactionTime !== undefined
-          ? { interaction_started_at: Math.round(epochMs(attribution.interactionTime)) }
-          : {}),
+        ...(time !== undefined ? { interaction_started_at: Math.round(recorded?.startedAt ?? epochMs(time)) } : {}),
         interaction_type: attribution.interactionType ?? "",
         input_delay_ms: Math.round(attribution.inputDelay),
         processing_duration_ms: Math.round(attribution.processingDuration),

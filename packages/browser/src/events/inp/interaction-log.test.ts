@@ -48,7 +48,7 @@ describe("InteractionLog", () => {
 
     const time = press(document.querySelector("span")!);
 
-    expect(log.at(time)).toEqual({ selector: "a.flex", role: "link", name: "Traces", path: "/logs" });
+    expect(log.at(time)?.target).toEqual({ selector: "a.flex", role: "link", name: "Traces", path: "/logs" });
   });
 
   it("keeps the control after the press removes it", () => {
@@ -59,7 +59,7 @@ describe("InteractionLog", () => {
 
     const time = press(option);
 
-    expect(log.at(time)).toMatchObject({ selector: "div.option", role: "menuitem", name: "Last hour" });
+    expect(log.at(time)?.target).toMatchObject({ selector: "div.option", role: "menuitem", name: "Last hour" });
   });
 
   it("answers for a later moment of the same interaction, not for one before any input", () => {
@@ -69,10 +69,10 @@ describe("InteractionLog", () => {
     press(document.querySelector("#save")!, "pointerdown", 1_000);
     press(document.querySelector("#cancel")!, "pointerdown", 2_000);
 
-    expect(log.at(950)).toBeUndefined();
+    expect(log.at(950)?.target).toBeUndefined();
     // The pointerup of the Save press, 14 ms after its pointerdown.
-    expect(log.at(1_014)?.selector).toBe("#save");
-    expect(log.at(2_000)?.selector).toBe("#cancel");
+    expect(log.at(1_014)?.target.selector).toBe("#save");
+    expect(log.at(2_000)?.target.selector).toBe("#cancel");
   });
 
   it("masks the name, as DOM events do", () => {
@@ -81,7 +81,7 @@ describe("InteractionLog", () => {
 
     const time = press(document.querySelector("button")!);
 
-    expect(log.at(time)).toMatchObject({ selector: "button", role: "button", name: "*" });
+    expect(log.at(time)?.target).toMatchObject({ selector: "button", role: "button", name: "*" });
   });
 
   it("keeps one entry while the user types in one control", () => {
@@ -93,8 +93,8 @@ describe("InteractionLog", () => {
     const last = [1, 2, 3].map(() => press(input, "keydown")).at(-1)!;
 
     expect((log as unknown as { entries: unknown[] }).entries).toHaveLength(1);
-    expect(log.at(last)).toEqual(log.at(first));
-    expect(log.at(last)?.name).toBe("Search");
+    expect(log.at(last)?.target).toEqual(log.at(first)?.target);
+    expect(log.at(last)?.target.name).toBe("Search");
   });
 
   it("stops listening when stopped", () => {

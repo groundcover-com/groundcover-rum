@@ -35,12 +35,16 @@ export class HangsListener extends BaseListener {
   private stopObserving: (() => void) | null = null;
   private probe: TimerGapProbe | null = null;
   private active = false;
+  // Hangs whose script position is still being read.
+  private readonly pending = new Set<EnrichedEvent>();
 
   initialize(): void {
     this.active = true;
     const options = this.config.getConfig()?.options as Partial<SDKOptions> | undefined;
     this.threshold = resolveHangThresholdMs(options?.hangThresholdMs);
     this.dialogs.start();
+    // Capture, so this runs before the SDK's own pagehide send.
+    globalThis.addEventListener?.("pagehide", this.sendPending, true);
     this.stopObserving = observeLongAnimationFrames((entries) => {
       for (const entry of entries) this.handleEvent(entry);
     });
@@ -57,6 +61,8 @@ export class HangsListener extends BaseListener {
     this.probe?.stop();
     this.probe = null;
     this.dialogs.stop();
+    globalThis.removeEventListener?.("pagehide", this.sendPending, true);
+    this.pending.clear();
   }
 
   /** Nobody has been here for the session's idle timeout: the probe stops. */
@@ -126,27 +132,40 @@ export class HangsListener extends BaseListener {
       this.logger.log("[hangs-listener] left out by options.errors.ignore");
       return;
     }
-    // The page's route now, not when the position arrives: the hang happened here.
+    // Built now, so it carries the page the hang happened on, not the one the
+    // app moves to while the script's position is read.
     const route = routeOf(globalThis.location);
     const script = report.heaviest;
     const immediate = script ? positionFromEntry(script) : null;
+    const seen = this.buildEvent(report, route, immediate);
     if (!script || immediate || !this.positions.canRead(script)) {
-      this.queueEvent(this.buildEvent(report, route, immediate));
+      this.queueEvent(seen);
       return;
     }
 
+    this.pending.add(seen);
     void Promise.race([
       this.positions.lookup(script),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), POSITION_WAIT_MS)),
     ]).then((position) => {
-      if (!this.active) return;
+      if (!this.active || !this.pending.delete(seen)) return;
       try {
-        this.queueEvent(this.buildEvent(report, route, position));
+        if (!position) return this.queueEvent(seen);
+        const event = this.buildEvent(report, route, position);
+        // The page the platform stamped when the hang was seen.
+        for (const key of this.enricher.reservedAttributeKeys) event.attributes![key] = seen.attributes?.[key];
+        this.queueEvent(event);
       } catch (error) {
         handleError(error);
       }
     });
   }
+
+  // The page is being left: hangs still waiting for their position go without it.
+  private sendPending = (): void => {
+    for (const event of this.pending) this.queueEvent(event);
+    this.pending.clear();
+  };
 
   buildEvent(report: HangReport, route: string, position: ScriptPosition | null): EnrichedEvent {
     return this.enricher.enrich({

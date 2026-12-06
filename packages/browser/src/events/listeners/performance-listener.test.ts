@@ -118,6 +118,22 @@ describe("PerformanceListener", () => {
     expect(sent().attributes!["performance_metric_attribution.interaction_started_at"]).toBe(1_700_000_000_000);
   });
 
+  it("sends when the interaction started by the wall clock at the input, though the clocks drift before INP is reported", () => {
+    const performanceNow = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    const dateNow = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    document.body.innerHTML = `<button id="save">Save</button>`;
+    const pointerdown = new Event("pointerdown", { bubbles: true });
+    Object.defineProperty(pointerdown, "timeStamp", { value: 1_000 });
+    document.querySelector("button")!.dispatchEvent(pointerdown);
+    // The machine slept for 2 minutes: the performance clock stood still.
+    performanceNow.mockReturnValue(61_000);
+    dateNow.mockReturnValue(1_700_000_180_000);
+
+    reporters.INP!(inp);
+
+    expect(sent().attributes!["performance_metric_attribution.interaction_started_at"]).toBe(1_700_000_000_000);
+  });
+
   it("sends the script that ran longest in the interaction, its URLs redacted", () => {
     reporters.INP!({
       ...inp,

@@ -247,6 +247,49 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(hangs()).toHaveLength(1);
   });
 
+  it("sends a hang still waiting for its position when the page is left, and only then", async () => {
+    vi.useFakeTimers();
+    fetchStub.mockImplementation(() => new Promise(() => {}));
+    start();
+    deliver!([frame()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hangs()).toHaveLength(0);
+
+    window.dispatchEvent(new Event("pagehide"));
+    expect(hangs()).toHaveLength(1);
+    expect(hangs()[0]!.attributes).toMatchObject({ "error_metadata.position": "none" });
+
+    await vi.advanceTimersByTimeAsync(POSITION_WAIT_MS);
+    expect(hangs()).toHaveLength(1);
+  });
+
+  it("sends the page the hang happened on, though the app navigates while its position is read", async () => {
+    let answer: (response: Response) => void = () => {};
+    fetchStub.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const config = new ConfigManager();
+    config.initialize({ appId: "app", options: { enabledEvents: ["hangs"] } } as never);
+    listener = new HangsListener({
+      config,
+      eventsPool: { addEvent } as unknown as EventsPool,
+      enricher: new EventEnricher({
+        enrichAttributes: () => ({ location: { path: window.location.pathname } }),
+        reservedAttributeKeys: ["location"],
+      }),
+    });
+    listener.initialize();
+    deliver!([frame()]);
+    await settle();
+
+    history.pushState(null, "", "/receipt");
+    answer(new Response(BUNDLE, { status: 200, headers: { "content-type": "text/javascript" } }));
+    await settle();
+
+    expect(hangs()[0]!.attributes).toMatchObject({
+      error_fingerprint: "AppHang:event-listener:/orders/#:applyFilters",
+      location: { path: "/orders/1234" },
+    });
+  });
+
   it("sends nothing after destroy()", async () => {
     fetchStub.mockImplementation(() => new Promise(() => {}));
     start();

@@ -523,7 +523,7 @@ block started, by the wall clock, so it's right even after the computer slept.
   `network` event. A Content-Security-Policy whose `connect-src` leaves out the page's own origin
   blocks the read (and reports it, if the policy reports violations). After the browser refuses a
   read (CSP or network), or a read takes over 3 seconds, the SDK reads no more on that page, and
-  the hang is sent without a line.
+  the hang is sent without a line, as it is when the page is left during a read.
 - **Safari and Firefox** have no Long Animation Frames, so a timer that should run every second
   measures how late it runs. The event is the same, with no stack frame and
   `error_metadata.precision_ms: 1000`; `hangThresholdMs` values under 1000 act as 1000 there. The

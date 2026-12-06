@@ -1,6 +1,7 @@
 import type { ConfigManager } from "@groundcover/rum-core/config/config-manager";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import { getAccessibilityInfo, getActionableElement, shouldMaskTarget } from "@/common/accessibility";
+import { epochMs } from "@/common/clock";
 import { cssIdentifier, cssStringValue } from "@/common/css-escape";
 import { _globalThis } from "@/common/global";
 import { makeWebViewProvider } from "@/platform/web-platform";
@@ -74,7 +75,7 @@ const sameTarget = (a: InteractionTarget, b: InteractionTarget): boolean =>
  * keyed by the input's time, and INP reads the entry at its own start time.
  */
 export class InteractionLog {
-  private entries: Array<{ time: number; target: InteractionTarget }> = [];
+  private entries: Array<{ time: number; epoch: number; target: InteractionTarget }> = [];
   // To skip describing again while the user types in one control.
   private last: { element: EventTarget | null; href: string } | null = null;
   private readonly view: () => { path: string };
@@ -93,11 +94,16 @@ export class InteractionLog {
     this.last = null;
   }
 
-  /** What the input at `time` (an Event Timing start time) was on. */
-  at(time: number): InteractionTarget | undefined {
+  /**
+   * What the input at `time` (an Event Timing start time) was on, and when it
+   * happened as ms since the epoch. That is read from the clocks at the input:
+   * they can drift apart before INP is reported (the page's clock stands still
+   * while the machine sleeps).
+   */
+  at(time: number): { target: InteractionTarget; startedAt: number } | undefined {
     for (let i = this.entries.length - 1; i >= 0; i--) {
       const entry = this.entries[i]!;
-      if (entry.time <= time + MATCH_MARGIN_MS) return entry.target;
+      if (entry.time <= time + MATCH_MARGIN_MS) return { target: entry.target, startedAt: entry.epoch + (time - entry.time) };
     }
     return undefined;
   }
@@ -111,7 +117,7 @@ export class InteractionLog {
       const target = this.describe(event.target);
       const previous = this.entries[this.entries.length - 1];
       if (previous && sameTarget(previous.target, target)) return;
-      this.entries.push({ time: event.timeStamp, target });
+      this.entries.push({ time: event.timeStamp, epoch: epochMs(event.timeStamp), target });
       if (this.entries.length > MAX_ENTRIES) this.entries.shift();
     } catch (error) {
       handleError(error);
