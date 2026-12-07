@@ -4,6 +4,7 @@ import {
   ConfigManager,
   EventEnricher,
   EventsPool,
+  isEventEnabled,
   Logger,
   msToNs,
   RandomIdGenerator,
@@ -45,11 +46,6 @@ interface CoreHandles {
   pool: EventsPool<RNEventType>;
   instrumentation: RNInstrumentationManager;
   snapshots: NativeSnapshotPusher;
-}
-
-function isEventEnabled(config: ConfigManager, name: RNEventName): boolean {
-  const configured = config.getConfig()?.options?.enabledEvents;
-  return !configured || configured.length === 0 || configured.includes(name);
 }
 
 // RN COMPOSITION ROOT (mirror of the browser SessionManager): constructs every
@@ -263,7 +259,7 @@ export class RNSessionManager {
         }
       | undefined;
 
-    const enabled = (name: RNEventName) => sampled && isEventEnabled(config, name);
+    const enabled = (name: RNEventName) => sampled && isEventEnabled(config.getConfig()?.options?.enabledEvents, name);
 
     return initNative(native, {
       features: {
@@ -279,7 +275,7 @@ export class RNSessionManager {
         // session snapshot once this init settles, so a crash in an unsampled session has no
         // envelope and the drain acks-and-drops it. Android does not need this — its handler writes
         // self-contained records at crash time — but the flag is shared, so the rule is too.
-        crashes: isEventEnabled(config, "crashes"),
+        crashes: isEventEnabled(config.getConfig()?.options?.enabledEvents, "crashes"),
         hangs: enabled("hangs"),
         appStart: enabled("appStart"),
         vitals: enabled("vitals"),

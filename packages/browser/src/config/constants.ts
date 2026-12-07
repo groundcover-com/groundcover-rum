@@ -12,3 +12,10 @@ export const MAX_REPLAY_CANVAS_FPS = 15;
 // default lossless png. Quality is ignored for image/png.
 export const DEFAULT_REPLAY_CANVAS_IMAGE_TYPE = "image/webp";
 export const DEFAULT_REPLAY_CANVAS_IMAGE_QUALITY = 0.6;
+
+// options.hangThresholdMs: the React Native SDK's default and range, so one
+// value means the same thing on both. Under 250 ms a frame is merely slow (the
+// INP "poor" bar is 500 ms); over a minute nobody is still waiting.
+export const DEFAULT_HANG_THRESHOLD_MS = 2_000;
+export const MIN_HANG_THRESHOLD_MS = 250;
+export const MAX_HANG_THRESHOLD_MS = 60_000;

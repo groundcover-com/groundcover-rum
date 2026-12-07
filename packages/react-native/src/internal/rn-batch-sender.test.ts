@@ -34,47 +34,13 @@ describe("createRnBatchSender", () => {
     expect(init.body).toEqual(new Uint8Array([1, 2, 3]));
   });
 
-  it("reports delivered when the server accepts it (2xx)", async () => {
-    const onOutcome = vi.fn();
-    const send = createRnBatchSender(onOutcome);
-
-    await send("e", request());
-    await Promise.resolve();
-
-    expect(onOutcome).toHaveBeenCalledWith(true);
-  });
-
-  it("reports NOT delivered on a non-2xx — the transporter would call this sent", async () => {
-    fetchMock.mockResolvedValue({ ok: false, status: 500 });
-    const onOutcome = vi.fn();
-    const send = createRnBatchSender(onOutcome);
-
-    await send("e", request());
-    await Promise.resolve();
-
-    expect(onOutcome).toHaveBeenCalledWith(false);
-  });
-
-  it("reports NOT delivered on a network rejection", async () => {
-    fetchMock.mockRejectedValue(new Error("offline"));
-    const onOutcome = vi.fn();
-    const send = createRnBatchSender(onOutcome);
-
-    await expect(send("e", request())).rejects.toThrow("offline");
-    await Promise.resolve();
-
-    expect(onOutcome).toHaveBeenCalledWith(false);
-  });
-
-  it("surfaces a synchronous fetch throw as a rejection, and reports not delivered", async () => {
+  it("surfaces a synchronous fetch throw as a rejection", async () => {
     fetchMock.mockImplementation(() => {
       throw new Error("no global fetch");
     });
-    const onOutcome = vi.fn();
-    const send = createRnBatchSender(onOutcome);
+    const send = createRnBatchSender();
 
     await expect(send("e", request())).rejects.toThrow("no global fetch");
-    expect(onOutcome).toHaveBeenCalledWith(false);
   });
 
   it("aborts a request that outruns the timeout", async () => {

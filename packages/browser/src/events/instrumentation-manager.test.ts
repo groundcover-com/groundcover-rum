@@ -10,6 +10,7 @@ import { SessionState } from "@groundcover/rum-core/session/session-state";
 import { EventsPool, type FlushGate } from "@groundcover/rum-core/events/events-pool";
 import type { BaseEvent } from "@groundcover/rum-core/events/types";
 import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
+import { HangsListener } from "./listeners/hangs-listener";
 
 // This file covers the BROWSER-side policy: replay start/stop/pause/revival,
 // listener wiring, manual-event delegation, and instrument/uninstrument
@@ -457,6 +458,21 @@ describe("InstrumentationManager - inactivity-gap rotation (lazy)", () => {
   afterEach(() => {
     manager.uninstrument();
     vi.useRealTimers();
+  });
+
+  it("rests the hang probe while nobody is there, and wakes it when the user is back", () => {
+    const rest = vi.spyOn(HangsListener.prototype, "rest");
+    const wake = vi.spyOn(HangsListener.prototype, "wake");
+    try {
+      openGap();
+      expect(rest).toHaveBeenCalled();
+      wake.mockClear();
+      getHook()({ type: "dom.event" });
+      expect(wake).toHaveBeenCalled();
+    } finally {
+      rest.mockRestore();
+      wake.mockRestore();
+    }
   });
 
   it("rotates and restarts replay on the first activity event after a gap", () => {

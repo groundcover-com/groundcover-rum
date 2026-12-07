@@ -1,4 +1,5 @@
 import { Logger } from "@groundcover/rum-core/common/logger";
+import { isEventEnabled } from "@groundcover/rum-core/config/enabled-events";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import { RandomIdGenerator } from "@groundcover/rum-core/common/id-generator";
 
@@ -14,6 +15,7 @@ import { NavigationListener } from "./listeners/navigation-listener";
 import { PageLoadListener } from "./listeners/page-load-listener";
 import { PerformanceListener } from "./listeners/performance-listener";
 import { SessionReplayListener } from "./listeners/session-replay-listener";
+import { HangsListener } from "./listeners/hangs-listener";
 
 import { EventsPool } from "@groundcover/rum-core/events/events-pool";
 import { UserPresenceMonitor } from "./user-presence-monitor";
@@ -81,6 +83,8 @@ export interface InstrumentationManagerDeps {
   session: SessionState;
   eventsPool: EventsPool;
   enricher: EventEnricher;
+  /** The page's route changed (pushState, replaceState, back or forward, a hash route). */
+  onRouteChange?: () => void;
 }
 
 // The browser's instrumentation orchestrator: constructs and owns the DOM
@@ -94,6 +98,7 @@ export class InstrumentationManager {
   private readonly configManager: ConfigManager;
   private readonly session: SessionState;
   private readonly enricher: EventEnricher;
+  private readonly onRouteChange: (() => void) | undefined;
   // Rotation context = "was replay actively recording?" — captured before the
   // rotation stops it, consumed after the id flip to resume under the new id.
   private readonly lifecycle: SessionLifecycle<boolean>;
@@ -108,6 +113,7 @@ export class InstrumentationManager {
   private performanceListener: PerformanceListener | null = null;
   private pageLoadListener: PageLoadListener | null = null;
   private sessionReplayListener: SessionReplayListener | null = null;
+  private hangsListener: HangsListener | null = null;
   // The app's intent for replay (set only by the public start/stop API). The
   // actual recording may be paused while desired — see syncReplayState().
   private replayDesired = false;
@@ -121,6 +127,7 @@ export class InstrumentationManager {
     this.session = deps.session;
     this.eventsPool = deps.eventsPool;
     this.enricher = deps.enricher;
+    this.onRouteChange = deps.onRouteChange;
 
     this.manualEvents = new ManualEventEmitter({
       config: this.configManager,
@@ -150,7 +157,10 @@ export class InstrumentationManager {
         // Revive a paused-but-desired recording only on presence (a dom.event
         // or raw input) — never on absence or background traffic, so an
         // unattended tab can't record an empty screen.
-        onReconcile: (userPresent) => this.syncReplayState(userPresent),
+        onReconcile: (userPresent) => {
+          this.syncReplayState(userPresent);
+          if (userPresent) this.hangsListener?.wake();
+        },
         // notePresence consumes the input throttle — only genuine stamps.
         onPresenceStamped: (nowMs) => this.presenceMonitor?.notePresence(nowMs),
       },
@@ -183,53 +193,64 @@ export class InstrumentationManager {
     this.presenceMonitor?.destroy();
     this.presenceMonitor = new UserPresenceMonitor({
       onPresence: (nowMs) => this.lifecycle.reconcile(nowMs, true),
-      onIdle: () => this.pauseReplayOnIdle(),
+      onIdle: () => {
+        this.pauseReplayOnIdle();
+        this.hangsListener?.rest();
+      },
     });
     this.presenceMonitor.initialize();
 
     const config = this.configManager.getConfig();
-    const configuredEvents = config?.options?.enabledEvents;
-    const shouldEnableAll = !configuredEvents || configuredEvents.length === 0;
+    const enabled = (name: string) => isEventEnabled(config?.options?.enabledEvents, name);
     const actualEnabledEvents: string[] = [];
 
-    if (shouldEnableAll || configuredEvents?.includes("pageload")) {
+    if (enabled("pageload")) {
       this.pageLoadListener = new PageLoadListener(this.listenerDeps());
       this.pageLoadListener.initialize();
       actualEnabledEvents.push("pageload");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("dom")) {
+    if (enabled("dom")) {
       this.domEventsListener = new DomEventsListener(this.listenerDeps());
       this.domEventsListener.initialize();
       actualEnabledEvents.push("dom");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("logs")) {
+    if (enabled("logs")) {
       this.logEventsListener = new LogEventsListener(this.listenerDeps());
       this.logEventsListener.initialize();
       actualEnabledEvents.push("logs");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("exceptions")) {
+    if (enabled("exceptions")) {
       this.errorsEventsListener = new ErrorsEventsListener(this.listenerDeps());
       this.errorsEventsListener.initialize();
       actualEnabledEvents.push("exceptions");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("network")) {
+    if (enabled("hangs")) {
+      this.hangsListener = new HangsListener(this.listenerDeps());
+      this.hangsListener.initialize();
+      actualEnabledEvents.push("hangs");
+    }
+
+    if (enabled("network")) {
       this.networkEventsListener = new NetworkEventsListener(this.listenerDeps());
       this.networkEventsListener.initialize();
       actualEnabledEvents.push("network");
     }
 
-    if (shouldEnableAll || configuredEvents?.includes("performance")) {
+    if (enabled("performance")) {
       this.performanceListener = new PerformanceListener(this.listenerDeps());
       this.performanceListener.initialize();
       actualEnabledEvents.push("performance");
     }
 
     // we always initialize the navigation listener, even if it's not enabled, so we can track navigations manually
-    this.navigationListener = new NavigationListener(this.listenerDeps(), { isEnabled: shouldEnableAll || configuredEvents?.includes("navigation") });
+    this.navigationListener = new NavigationListener(this.listenerDeps(), {
+      isEnabled: enabled("navigation"),
+      onRouteChange: this.onRouteChange,
+    });
     this.navigationListener.initialize();
     actualEnabledEvents.push("navigation");
 
@@ -276,8 +297,7 @@ export class InstrumentationManager {
   }
 
   private isNavigationTrackingEnabled(): boolean {
-    const config = this.configManager.getConfig();
-    return config?.options?.enabledEvents?.includes("navigation") || config?.options?.enabledEvents?.length === 0;
+    return isEventEnabled(this.configManager.getConfig()?.options?.enabledEvents, "navigation");
   }
 
   startNavigation(metadata: Record<string, unknown>) {
@@ -441,6 +461,7 @@ export class InstrumentationManager {
       this.performanceListener?.destroy();
       this.pageLoadListener?.destroy();
       this.sessionReplayListener?.destroy();
+      this.hangsListener?.destroy();
       this.sessionReplayListener = null;
       this.pageVisibility.stop();
       // Teardown clears the desire too — a later start must be an explicit

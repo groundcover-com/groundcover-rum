@@ -6,17 +6,12 @@ import { _globalThis } from "../../common/global";
 
 import { BaseListener } from "@groundcover/rum-core/events/listeners/base-listener";
 import { resolveWebPrivacy } from "@/privacy/web-privacy";
-import {
-  getElementTagName,
-  safeGetAttribute,
-  shouldMaskElement,
-} from "@/privacy/element";
+import { getElementTagName, safeGetAttribute } from "@/privacy/element";
 import {
   getAccessibilityInfo,
   getActionableElement,
   getOwnTextLabel,
-  labelledByHasMaskedContent,
-  subtreeHasMaskedContent,
+  shouldMaskTarget,
 } from "@/common/accessibility";
 import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
 import { cssIdentifier, cssStringValue } from "@/common/css-escape";
@@ -84,12 +79,7 @@ export class DomEventsListener extends BaseListener {
     // downward signal covers a masked sibling whose text is aggregated into the
     // effective element's textContent; and aria-labelledby can pull a private
     // label from elsewhere in the document into the accessible name.
-    const shouldMask =
-      this.getShouldMaskText({ target: rawTarget || null }) ||
-      (target
-        ? subtreeHasMaskedContent(target, privacy) ||
-          labelledByHasMaskedContent(target, privacy)
-        : false);
+    const shouldMask = this.getShouldMaskText({ target: rawTarget || null }, target);
     // The selector embeds attribute VALUES (aria-label/title/alt via
     // priorityAttributes). When masking, restrict it to structural attributes so
     // those sensitive values don't leak through the selector while the matching
@@ -167,11 +157,13 @@ export class DomEventsListener extends BaseListener {
     }
   }
 
-  // Upward mask signal: data-private / mask-selector on `target` or any ancestor
-  // (shouldMaskElement is ancestor-aware via closest). The downward subtree
-  // signal is OR'd in by buildEvent so the decision stays a single call here.
-  private getShouldMaskText = (event: { target: Element | null }): boolean =>
-    shouldMaskElement(event.target, resolveWebPrivacy(this.config));
+  // A mask on or above the pressed node (shouldMaskElement is ancestor-aware via
+  // closest), plus, given the control it resolved to, a mask inside that control
+  // or in a label it reads. One call per event.
+  private getShouldMaskText = (
+    event: { target: Element | null },
+    actionable: Element | null = null
+  ): boolean => shouldMaskTarget(event.target, actionable, resolveWebPrivacy(this.config));
 
   private getKeyCode = (event: KeyboardEvent, shouldMask: boolean): string => {
     if (event instanceof KeyboardEvent && event.code && event.key !== "Dead") {

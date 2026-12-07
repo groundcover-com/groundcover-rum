@@ -26,6 +26,10 @@ vi.mock("@groundcover/rum-core/events/errors/shape-error", async (importOriginal
 // are held; the SDK's own timers are scheduled for real.
 const HELD = 987_654;
 
+// Read before the SDK is first imported: the listener patch, once installed,
+// stays for the rest of the file.
+const nativeAddEventListener = EventTarget.prototype.addEventListener;
+
 // Where this test environment differs from a browser, and how the tests cope:
 // - The global `EventTarget` is Node's, not the class happy-dom's nodes
 //   inherit from, so the tests point the global at the DOM's for the SDK to
@@ -166,7 +170,6 @@ describe("callback wrapping (errors the browser hides)", () => {
 
   describe("when the SDK isn't capturing exceptions", () => {
     it("hands the host the app's own callbacks and leaves addEventListener alone", () => {
-      const before = EventTarget.prototype.addEventListener;
       const callback = () => undefined;
       setTimeout(callback, HELD);
       init(["dom"]);
@@ -177,7 +180,56 @@ describe("callback wrapping (errors the browser hides)", () => {
 
       expect(held).toEqual([callback, callback, callback, callback]);
       expect(globalThis.setTimeout).toBe(hostSetTimeout);
-      expect(EventTarget.prototype.addEventListener).toBe(before);
+      expect(EventTarget.prototype.addEventListener).toBe(nativeAddEventListener);
+    });
+  });
+
+  describe("where the browser has Long Animation Frames", () => {
+    // Those entries credit the function the browser called, so a wrapper
+    // would take the credit for every app callback.
+    let savedObserver: PropertyDescriptor | undefined;
+    beforeEach(() => {
+      savedObserver = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
+      Object.defineProperty(globalThis, "PerformanceObserver", {
+        value: class {
+          static supportedEntryTypes = ["longtask", "long-animation-frame", "event"];
+          observe() {}
+          disconnect() {}
+        },
+        writable: true,
+        configurable: true,
+      });
+    });
+    afterEach(() => {
+      if (savedObserver) Object.defineProperty(globalThis, "PerformanceObserver", savedObserver);
+      else delete (globalThis as Record<string, unknown>).PerformanceObserver;
+    });
+
+    it.each([
+      ["on", ["exceptions", "hangs"]],
+      ["off", ["exceptions"]],
+    ])("hands the host the app's own callbacks with hangs %s", (_hangs, enabledEvents) => {
+      const callback = () => undefined;
+      init(enabledEvents);
+
+      setTimeout(callback, HELD);
+      setInterval(callback, HELD);
+      requestAnimationFrame(callback);
+
+      expect(held).toEqual([callback, callback, callback]);
+      expect(globalThis.setTimeout).toBe(hostSetTimeout);
+      expect(globalThis.reportError).toBe(hostReportError);
+      expect(EventTarget.prototype.addEventListener).toBe(nativeAddEventListener);
+    });
+
+    it("still reports an error the browser shows in full", () => {
+      init();
+      const error = new Error("shown in full");
+      window.dispatchEvent(new ErrorEvent("error", { error, message: "Uncaught Error: shown in full" }));
+
+      const [event, ...rest] = exceptions();
+      expect(rest).toHaveLength(0);
+      expect(event!.attributes).toMatchObject({ error_type: "Error", error_message: "shown in full" });
     });
   });
 

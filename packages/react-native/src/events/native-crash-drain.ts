@@ -3,9 +3,10 @@ import {
   msToNs,
   isIgnoredError,
   isUsableEvent,
+  applyHooksOutsidePool,
+  sendConfirmed,
   redactObject,
   redactText,
-  Transporter,
   truncate,
   type ConfigManager,
   type BaseEvent,
@@ -17,11 +18,12 @@ import type { RNEventType } from "./rn-event-types";
 import type { GroundcoverNativeModule, PendingCrashRecord, PendingJsFatal } from "../platform/native-types";
 import { clearPendingCrashReports, readPendingCrashReports } from "../platform/native-bridge";
 import type { SessionSnapshot } from "../platform/session-snapshot";
-import { createRnBatchSender, RN_SEND_TIMEOUT_MS } from "../internal/rn-batch-sender";
-// The shared reporter, not a private copy. Every one of this module's three catch sites is
-// somewhere a second throw costs records — the loop abandons the ones queued behind it, the outer
-// `.catch` becomes an unhandled rejection. Uniform on purpose: one wrapped site and two bare ones
-// is how the next reader concludes the bare ones are safe.
+import { createRnBatchSender } from "../internal/rn-batch-sender";
+// The shared reporter, not a private copy. Everywhere this module reports an error (its two catch
+// sites, and the hooks' through applyHooksOutsidePool) a second throw costs records: the loop
+// abandons the ones queued behind it, the outer `.catch` becomes an unhandled rejection. Uniform
+// on purpose: one wrapped site and two bare ones is how the next reader concludes the bare ones
+// are safe.
 import { reportSafely } from "../internal/report-safely";
 
 // Reports crashes that killed a PREVIOUS run. Deliberately not a listener: a crashed
@@ -35,17 +37,6 @@ import { reportSafely } from "../internal/report-safely";
 // At-least-once: native keeps a record until JS confirms the POST, and `crash_report_id`
 // is stable across redeliveries, so a duplicate can be recognised. Losing a fatal is far
 // worse than reporting it twice.
-
-// Upper bound on waiting for one report's delivery verdict. Transporter.send
-// returns WITHOUT calling sendBatch when config or the API key is missing, so
-// the delivery promise would otherwise never settle and stall the whole drain.
-// DERIVED from the request timeout rather than restated, so the ordering holds by construction.
-// It has to stay LONGER: if this fires first, `sendUnderSnapshot` resolves `false` while the
-// request is still in flight, the record is left un-acked, and the abort's real `onOutcome(false)`
-// lands on an already-settled promise — so a report that actually succeeded is redelivered on the
-// next launch. As a literal that invariant would live only in this comment, and break silently the
-// first time somebody raised the timeout for slow networks.
-const DELIVERY_DEADLINE_MS = RN_SEND_TIMEOUT_MS + 5_000;
 
 // One drain per JS runtime. A re-init (fast refresh constructs a replacement
 // manager) must not start a second pass while the first's requests are still in
@@ -125,7 +116,11 @@ async function reportOne(record: PendingCrashRecord | PendingJsFatal, deps: Drai
   if ("jsFatalId" in record) {
     const events = record.events.filter(isUsableEvent) as BaseEvent[];
     if (!events.length) return true;
-    return sendUnderSnapshot({ deps, sessionAttributes, events });
+    return sendConfirmed({
+      config: deps.config,
+      sendBatch: createRnBatchSender(),
+      batch: { sessionAttributes: sessionAttributes as never, events },
+    });
   }
 
   // A local enricher so the crash-time screen is stamped nested (like every
@@ -154,76 +149,26 @@ async function reportOne(record: PendingCrashRecord | PendingJsFatal, deps: Drai
     return true;
   }
 
-  let event = enricher.enrich<RNEventType>({
+  const event = enricher.enrich<RNEventType>({
     type: "exception",
     // WHEN IT CRASHED, not when we got around to reporting it.
     timestamp: msToNs(record.crashEpochMs),
     attributes,
   });
 
-  // The pool applies these on addEvent; this path bypasses the pool, so it has
-  // to apply them itself or a host's beforeSend/enrichEvent would silently not
-  // run for crashes.
-  //
-  // Both are CONTAINED, and the two failures get different answers on purpose. A throw that
-  // propagated out of this function would leave the record un-acked — so it would be retried on
-  // every launch forever, because a broken callback keeps being broken. The pending directory is
-  // capped, so one permanently stuck record also crowds out the crashes that follow it.
-  const options = deps.config.getConfig()?.options;
-  const verdict = runCallback(() => options?.beforeSend?.(event as never) ?? true);
-  if (!verdict.ok) {
-    // A broken `beforeSend` is unsalvageable: we cannot know whether the host wanted this event,
-    // and the live path makes the same call — EventsPool drops an event whose beforeSend throws.
-    // Ack, for the same reason the explicit `false` below acks: not doing so retries forever.
-    return true;
-  }
-  if (!verdict.value) {
-    // The host chose to drop it. Ack anyway — leaving it would retry forever.
-    return true;
-  }
-  // Recoverable, unlike the above: the event is already built and valid, so a broken enricher
-  // costs its added attributes rather than the crash report.
-  //
-  // The result is VALIDATED before it is adopted. The pool drops an unusable enrichEvent
-  // return; this path must not drop — a fatal is the most valuable event the SDK sends, and
-  // the built event is already redacted, so there is nothing unscrubbed to protect against.
-  // It falls back to the built event instead. Without the check a hook returning a truthy
-  // non-event (`{}` from an untyped JS caller, or an implicit-return arrow) is adopted
-  // wholesale and a typeless husk goes on the wire in place of the crash report.
-  //
-  // The hook gets a COPY. Falling back to the built event only helps if the hook could not
-  // touch it: one that changes the timestamp or the report id and then throws would otherwise
-  // ship its half-done edits, and the record is acked after the send, so the original is gone.
-  // A JSON copy is enough (the event is about to be sent as JSON) and works on every engine,
-  // which `structuredClone` does not.
-  const enrichEvent = options?.enrichEvent;
-  if (enrichEvent) {
-    const built = event;
-    const enriched = runCallback(() => {
-      const copy = JSON.parse(JSON.stringify(built)) as typeof built;
-      return enrichEvent(copy as never) ?? copy;
-    });
-    if (enriched.ok && isUsableEvent(enriched.value)) event = enriched.value as typeof event;
-  }
+  // The pool applies these on addEvent; this path bypasses the pool, so it applies them itself
+  // or a host's beforeSend/enrichEvent would silently not run for crashes. Both are CONTAINED
+  // (see applyHooksOutsidePool): a throw that escaped would leave the record un-acked, retried on
+  // every launch forever, since a broken callback stays broken, and the pending directory is
+  // capped. A dropped event is acked for the same reason.
+  const hooked = applyHooksOutsidePool(event, deps.config.getConfig()?.options as never, reportSafely);
+  if (!hooked) return true;
 
-  return sendUnderSnapshot({ deps, sessionAttributes, events: [event] });
-}
-
-/**
- * Runs a HOST-SUPPLIED callback without letting it decide the fate of the drain.
- *
- * `ok: false` means the callback threw; the caller decides what that costs, because the answer
- * differs per callback (see the two call sites). `handleError` is itself wrapped, since a host's
- * logger can throw too — and a throw from the reporter would reject the drain promise and abandon
- * every record still queued behind this one.
- */
-function runCallback<T>(run: () => T): { ok: true; value: T } | { ok: false } {
-  try {
-    return { ok: true, value: run() };
-  } catch (error) {
-    reportSafely(error);
-    return { ok: false };
-  }
+  return sendConfirmed({
+    config: deps.config,
+    sendBatch: createRnBatchSender(),
+    batch: { sessionAttributes: sessionAttributes as never, events: [hooked] },
+  });
 }
 
 /**
@@ -298,61 +243,6 @@ function buildAttributes(
       crash_report_id: record.id,
     },
   };
-}
-
-/**
- * Sends one batch under the CRASHED session's envelope and reports whether it
- * actually landed.
- *
- * The transporter is fire-and-forget by design (a live batch must never block
- * the app), and it treats any resolved fetch as sent. Delivery matters here, so
- * this wraps the sender to observe the real outcome — including a non-2xx,
- * which the transporter would otherwise count as success.
- */
-async function sendUnderSnapshot(args: {
-  deps: DrainDeps;
-  sessionAttributes: Record<string, unknown>;
-  events: Array<ReturnType<EventEnricher["enrich"]>>;
-}): Promise<boolean> {
-  const { deps, sessionAttributes, events } = args;
-
-  let settle: (delivered: boolean) => void = () => {};
-  const delivered = new Promise<boolean>((resolve) => {
-    settle = resolve;
-  });
-
-  // The live pool sends fire-and-forget; the drain needs the real verdict for its
-  // at-least-once ack, which the transporter (any resolved fetch = sent) would hide —
-  // so the shared sender reports the outcome back through `settle`.
-  const transporter = new Transporter({
-    config: deps.config,
-    sendBatch: createRnBatchSender(settle),
-  });
-
-  await transporter.send(
-    {
-      // The crashed session's envelope, verbatim — never the current one's.
-      sessionAttributes: sessionAttributes as never,
-      events,
-    },
-    // Inline encode: RN has no worker, and this path should not wait on one.
-    { lifecycle: true }
-  );
-
-  // Clear the deadline the moment delivery wins the race. Left queued, each drained
-  // record strands a 35s callback — through teardown and re-init, on a path that runs
-  // one report after another — so a sequential drain can hold a dozen live timers.
-  let deadline: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      delivered,
-      new Promise<boolean>((resolve) => {
-        deadline = setTimeout(() => resolve(false), DELIVERY_DEADLINE_MS);
-      }),
-    ]);
-  } finally {
-    if (deadline) clearTimeout(deadline);
-  }
 }
 
 function parseSnapshot(json: string | null | undefined): SessionSnapshot | null {

@@ -383,6 +383,26 @@ export function labelledByHasMaskedContent(
   return false;
 }
 
+/**
+ * Whether what an event says about `target` (the control resolved from the
+ * `pressed` node) must be masked: a mask on or above the pressed node, a masked
+ * node inside the control (its text includes it), or a masked label that its
+ * aria-labelledby reads.
+ */
+export function shouldMaskTarget(
+  pressed: Element | null,
+  target: Element | null,
+  privacy: WebEffectivePrivacy
+): boolean {
+  return (
+    shouldMaskElement(pressed, privacy) ||
+    (target
+      ? subtreeHasMaskedContent(target, privacy) ||
+        labelledByHasMaskedContent(target, privacy)
+      : false)
+  );
+}
+
 // Structural attributes read via the shadow-safe helpers (getAttribute is immune
 // to HTMLFormElement's named-property shadowing; getElementTagName uses the
 // prototype getter). Never throws — returns all-empty for a null/non-Element.

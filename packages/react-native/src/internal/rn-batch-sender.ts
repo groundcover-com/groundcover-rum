@@ -7,21 +7,14 @@ import type { BatchSender } from "@groundcover/rum-core";
 // omits ArrayBufferView, so the body is cast at this one boundary.
 //
 // One definition, two callers: the live pool (RNSessionManager) sends fire-and-forget, and
-// the crash drain needs to know whether each report actually landed for its at-least-once
-// ack. `onOutcome` serves the second without the first paying for it.
+// the crash drain, which reads the outcome through core's sendConfirmed for its at-least-once
+// ack.
 
 /** Upper bound on a single batch POST before it is aborted. */
 export const RN_SEND_TIMEOUT_MS = 30_000;
 
-/**
- * Builds the RN {@link BatchSender}.
- *
- * @param onOutcome Called at most once per request with whether the server ACCEPTED it — a
- *   resolved 2xx is `true`; a non-2xx, a network rejection, or a synchronous `fetch` throw is
- *   `false`. Omit it for the live path, which is fire-and-forget: the {@link Transporter} never
- *   awaits the returned promise and never retries; it only warns on a 401 or 403.
- */
-export function createRnBatchSender(onOutcome?: (delivered: boolean) => void): BatchSender {
+/** Builds the RN {@link BatchSender}. */
+export function createRnBatchSender(): BatchSender {
   return (endpoint, request) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), RN_SEND_TIMEOUT_MS);
@@ -32,20 +25,12 @@ export function createRnBatchSender(onOutcome?: (delivered: boolean) => void): B
         body: request.body as unknown as string,
         signal: controller.signal,
       }).finally(() => clearTimeout(timer));
-
-      if (onOutcome) {
-        response.then(
-          (res) => onOutcome(res?.ok === true),
-          () => onOutcome(false)
-        );
-      }
       return response;
     } catch (error) {
       // `fetch` threw synchronously (e.g. a host with no global fetch): clear the timer and
       // surface it as a rejection so the transporter's .catch handles it uniformly — never a
       // sync throw or a leaked timer.
       clearTimeout(timer);
-      onOutcome?.(false);
       return Promise.reject(error);
     }
   };

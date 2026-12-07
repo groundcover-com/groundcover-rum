@@ -99,7 +99,11 @@ export type BrowserEventName =
   | "pageload"
   | "navigation"
   | "performance"
-  | "replay";
+  | "replay"
+  /** Main-thread hangs, sent as `AppHang` exceptions. See `hangThresholdMs`. */
+  | "hangs"
+  /** Pages that died while visible, sent as `PageCrash` exceptions on the next load. */
+  | "crashes";
 
 /**
  * Opt-in canvas capture for session replay. Charts and other `<canvas>`-drawn
@@ -196,6 +200,16 @@ export interface SDKOptions
   enrichEvent?: (event: EventTypes[keyof EventTypes]) => EventTypes[keyof EventTypes];
   /** Which browser listeners to enable. Empty array = all. */
   enabledEvents: BrowserEventName[];
+  /**
+   * How long the main thread must be blocked before the SDK sends an `AppHang`
+   * exception, in ms. Defaults to 2000, the React Native SDK's default, and
+   * must be 250 to 60000; anything else falls back to the default with a
+   * warning. Time spent in `alert()`, `confirm()`, `prompt()` and `print()`
+   * doesn't count. Where the browser has no Long Animation Frames (Safari,
+   * Firefox) hangs are measured with a 1-second timer, so values under 1000
+   * act as 1000 there.
+   */
+  hangThresholdMs?: number;
   /**
    * Unified privacy / data-masking config driving replay + non-replay masking.
    * ON by default (`level: 'mask-sensitive'`); see {@link PrivacyOptions}.
