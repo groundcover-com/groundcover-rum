@@ -148,7 +148,7 @@ export function hangFingerprint(report: HangReport, context: { route: string; pr
 /** The `exception` attributes of a hang. */
 export function hangAttributes(
   report: HangReport,
-  context: { route: string; privacy: EffectivePrivacy; position: ScriptPosition | null }
+  context: { route: string; privacy: EffectivePrivacy; position: ScriptPosition | null; skipped?: number }
 ): ErrorEventAttributes {
   const credited = creditedScript(report);
   const blocked = Math.round(report.blockedMs);
@@ -163,6 +163,8 @@ export function hangAttributes(
     // back is a PageCrash, found on the next load.
     recovered: true,
   };
+  // Hangs of this group that weren't sent since the last one that was.
+  if (context.skipped) metadata.skipped_hangs = context.skipped;
   if (report.detector === "timer-gap") {
     metadata.precision_ms = report.precisionMs;
   } else {

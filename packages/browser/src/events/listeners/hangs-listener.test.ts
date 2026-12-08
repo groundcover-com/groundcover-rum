@@ -253,11 +253,32 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(hangs()).toHaveLength(0);
   });
 
-  it("sends every hang, however many there are", async () => {
+  it("sends the first three hangs of a group, then one a minute with how many it left out", async () => {
     start();
-    deliver!(Array.from({ length: 12 }, () => frame()));
+    // Twelve of the same hang, 5 s apart, then one over a minute after the third.
+    deliver!(Array.from({ length: 12 }, (_, i) => frame({ startTime: 1_000 + i * 5_000 })));
+    deliver!([frame({ startTime: 1_000 + 2 * 5_000 + 61_000 })]);
     await settle();
-    expect(hangs()).toHaveLength(12);
+    expect(hangs()).toHaveLength(4);
+    expect(hangs().map((hang) => hang.attributes?.["error_metadata.skipped_hangs"])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      9,
+    ]);
+  });
+
+  it("limits each group on its own: a different hang on the page is still sent", async () => {
+    start();
+    deliver!(Array.from({ length: 5 }, () => frame()));
+    deliver!([frame({ scripts: [script({ sourceFunctionName: "renderTable" })] })]);
+    await settle();
+    expect(hangs().map((hang) => hang.attributes?.error_fingerprint)).toEqual([
+      "AppHang:event-listener:/orders/#:applyFilters",
+      "AppHang:event-listener:/orders/#:applyFilters",
+      "AppHang:event-listener:/orders/#:applyFilters",
+      "AppHang:event-listener:/orders/#:renderTable",
+    ]);
   });
 
   it("uses the line and column the browser gave, without reading the script", async () => {
@@ -501,10 +522,10 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
     expect(hangs()).toHaveLength(0);
   });
 
-  it("keeps probing however many hangs it has sent", () => {
+  it("keeps probing however many hangs it has seen, sending the first three of a group", () => {
     start();
     for (let i = 0; i < 12; i++) tick(4_000);
-    expect(hangs()).toHaveLength(12);
+    expect(hangs()).toHaveLength(3);
     expect(vi.getTimerCount()).toBe(1);
   });
 
