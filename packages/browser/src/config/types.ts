@@ -201,7 +201,7 @@ export interface SDKOptions
   /** Which browser listeners to enable. Empty array = all. */
   enabledEvents: BrowserEventName[];
   /**
-   * How long the main thread must be blocked before the SDK sends an `AppHang`
+   * How long the main thread must be blocked, or a frame late to be drawn, before the SDK sends an `AppHang`
    * exception, in ms. Defaults to 2000, the React Native SDK's default, and
    * must be 250 to 60000; anything else falls back to the default with a
    * warning. Time spent in `alert()`, `confirm()`, `prompt()` and `print()`

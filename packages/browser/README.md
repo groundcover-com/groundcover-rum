@@ -132,7 +132,7 @@ groundcover.init({
 | `sessionSampleRate` | `number` | `1` | Fraction of sessions captured (0–1). |
 | `enabledEvents` | `Array<…>` | `[]` | Instrumentations to enable. **Empty = all.** Members: `dom`, `network`, `exceptions`, `logs`, `pageload`, `navigation`, `performance`, `replay`, `hangs`, `crashes`. A list you pass turns on only what it names, so add `hangs` and `crashes` to keep them (from `2.5.0`). Note: `replay` still requires an explicit [`startReplayRecording()`](#session-replay) call — it never auto-starts. |
 | `excludedUrls` | `Array<string \| RegExp>` | — | Network requests matching these are not captured. `data:` and `blob:` URLs are never captured: they are read from memory, not the network. |
-| `hangThresholdMs` | `number` | `2000` | From `2.5.0`. How long the main thread must be blocked before an `AppHang` is sent, in ms (250–60000; anything else falls back to 2000 with a warning). Values under 1000 act as 1000 in Safari and Firefox. Read at `init()`: `updateConfig` doesn't change it. See [Hangs](#hangs-apphang). |
+| `hangThresholdMs` | `number` | `2000` | From `2.5.0`. How long the main thread must be blocked, or a frame late to be drawn, before an `AppHang` is sent, in ms (250–60000; anything else falls back to 2000 with a warning). Values under 1000 act as 1000 in Safari and Firefox. Read at `init()`: `updateConfig` doesn't change it. See [Hangs](#hangs-apphang). |
 | `sessionMaxDuration` | `number` | `4h` | Target max session length in ms (1 min – 8 h). See [session lifecycle](#session-lifecycle). |
 | `beforeSend` | `(event) => boolean` | — | Drop gate — return `false` to discard an event. Runs after redaction/enrichment; see [event lifecycle](#architecture). |
 | `enrichEvent` | `(event) => event` | — | Mutate/replace an event before batching. Runs right after `beforeSend`; see [event lifecycle](#architecture). |
@@ -513,17 +513,32 @@ block started, by the wall clock, so it's right even after the computer slept.
 
 - **Chrome and Edge** report hangs through
   [Long Animation Frames](https://developer.mozilla.org/docs/Web/API/PerformanceLongAnimationFrameTiming):
-  each frame whose code kept the thread busy for at least `hangThresholdMs` is one hang. It's
-  credited to the script that ran longest, which becomes the event's one stack frame (file,
-  function, line and column, so your source maps resolve it), and `error_metadata.scripts` lists
-  the frame's five longest scripts with what started each, such as `BUTTON#pay.onclick`. URLs in
-  those are redacted as the page URL is. When the browser gives only an offset into the script, the
-  SDK reads the script's text to find the line: only a script from the page's own origin, never the
-  page itself; usually from the HTTP cache, once per position in a script, and never reported as a
-  `network` event. A Content-Security-Policy whose `connect-src` leaves out the page's own origin
-  blocks the read (and reports it, if the policy reports violations). After the browser refuses a
-  read (CSP or network), or a read takes over 3 seconds, the SDK reads no more on that page, and
-  the hang is sent without a line, as it is when the page is left during a read.
+  each frame that lasted at least `hangThresholdMs` is one hang, of one of two kinds, in
+  `error_metadata.kind`:
+  - **`blocked`**: the main thread was busy that long, so the page neither drew nor answered input.
+    Its duration is the time the thread was busy (from the frame's blocking time), not the whole
+    frame, which is in `error_metadata.frame_duration_ms`.
+  - **`slow-frame`**: the frame took that long to reach the screen while the thread was mostly
+    idle, as on a page still waiting for its stylesheets. The page looked frozen though none of
+    your code was running. Its message is `Frame took <n>ms to draw`, its duration is the frame's,
+    and it has no stack frame.
+- **The script.** A `blocked` hang is credited to the script that ran longest in the frame when
+  that script ran for at least half of the hang. It becomes the event's one stack frame (file,
+  function, line and column, so your source maps resolve it). A hang no script ran half of has no
+  stack frame: the time went to rendering (`error_metadata.render_duration_ms`) or the browser
+  didn't say. Either way `error_metadata.scripts` lists the frame's five longest scripts with what
+  started each, such as `BUTTON#pay.onclick`. URLs in those are redacted as the page URL is.
+- **The line and column.** When the browser gives only an offset into the script, the SDK reads the
+  script's text to find the line: usually from the HTTP cache, once per position in a script, and
+  never reported as a `network` event. It reads scripts from the page's own origin (never the page
+  itself), and from another origin, such as a CDN, only when the page loads a script from there
+  with CORS: a module script, a preloaded module, or a classic script with `crossorigin`. A script
+  loaded from another origin without CORS is never read, so its hangs have no line; add
+  `crossorigin` to its tag (and CORS headers on the server) to get one. A Content-Security-Policy
+  whose `connect-src` leaves out the script's origin blocks the read (and reports it, if the policy
+  reports violations). After the browser refuses a read (CSP, CORS or network), or a read takes
+  over 3 seconds, the SDK reads no more from that origin on that page, and the hang is sent
+  without a line, as it is when the page is left during a read.
 - **Safari and Firefox** have no Long Animation Frames, so a timer that should run every second
   measures how late it runs. The event is the same, with no stack frame and
   `error_metadata.precision_ms: 1000`; `hangThresholdMs` values under 1000 act as 1000 there. The
@@ -534,11 +549,16 @@ block started, by the wall clock, so it's right even after the computer slept.
   pausing the page rather than the page's own code.
 - **Grouping:** by what started the credited script (its `invoker_type`, such as
   `event-listener`), its function and the route, with every path segment that holds a digit
-  replaced (`/orders/#` for `/orders/1234`). A hang with no script is grouped by the route and its
-  duration in whole seconds (`<1s`, `3s`, … `30s+`).
-- **Every hang is sent**, with its own duration: there's no limit per session, and
-  [deduplication](#deduplication) doesn't merge them. To send fewer, raise `hangThresholdMs` or
-  leave them out with [`errors.ignore`](#leaving-out-exceptions).
+  replaced (`/orders/#` for `/orders/1234`). An anonymous timer or promise callback is grouped by
+  what called it, such as `Response.json.then`. A hang with no credited script is grouped as
+  `rendering`, `unattributed` or `slow-frame`, by the route and its duration in whole seconds
+  (`<1s`, `3s`, … `30s+`).
+- **A hang that repeats is sent three times, then once a minute.** Each group sends its first three
+  hangs on a page, each with its own duration; after those, at most one a minute, with
+  `error_metadata.skipped_hangs`: how many of its group weren't sent since the last. Other groups
+  on the page aren't affected, and [deduplication](#deduplication) doesn't merge hangs. To send
+  fewer, raise `hangThresholdMs` or leave them out with [`errors.ignore`](#leaving-out-exceptions)
+  (a slow frame by its own message).
 
 In Chrome and Edge the SDK doesn't wrap your callbacks to report errors hidden as `"Script error."`
 (see [below](#errors-hidden-as-script-error)): Long Animation Frames credit the function the browser
