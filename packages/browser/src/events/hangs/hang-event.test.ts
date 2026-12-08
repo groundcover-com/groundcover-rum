@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolvePrivacy } from "@groundcover/rum-core/privacy/config";
-import { hangAttributes, routeOf, safeScriptText, type HangReport } from "./hang-event";
+import { creditedScript, hangAttributes, routeOf, safeScriptText, type HangReport } from "./hang-event";
 
 const MASKED = resolvePrivacy({});
 const ALLOW = resolvePrivacy({ privacy: { level: "allow" } } as never);
@@ -147,6 +147,55 @@ describe("hangAttributes", () => {
     report.heaviest = { ...report.heaviest!, sourceFunctionName: "" };
     const attributes = hangAttributes(report, { route: "/", privacy: MASKED, position: null });
     expect(attributes.error_fingerprint).toBe("AppHang:event-listener:/:anonymous");
+  });
+
+  it("groups an anonymous timer or promise callback by what called it", () => {
+    const report = frameReport();
+    report.heaviest = { ...report.heaviest!, sourceFunctionName: "", invokerType: "resolve-promise", invoker: "Response.json.then" };
+    const attributes = hangAttributes(report, { route: "/", privacy: MASKED, position: null });
+    expect(attributes.error_fingerprint).toBe("AppHang:resolve-promise:/:Response.json.then");
+    // The frame still says what the function is called: nothing.
+    expect(attributes.error_stacktrace?.[0]?.function).toBe("anonymous");
+  });
+
+  it("credits the longest script only when it ran for at least half of the hang", () => {
+    const heaviest = { duration: 1_600, sourceURL: "https://app.example.com/a.js", sourceFunctionName: "f" };
+    expect(creditedScript(frameReport({ blockedMs: 3_200, heaviest }))).toBe(heaviest);
+    expect(creditedScript(frameReport({ blockedMs: 3_201, heaviest }))).toBeUndefined();
+    // Time it spent in an alert() isn't it running.
+    expect(creditedScript(frameReport({ blockedMs: 3_200, heaviest: { ...heaviest, pauseDuration: 1 } }))).toBeUndefined();
+    expect(creditedScript(frameReport({ heaviest: undefined }))).toBeUndefined();
+  });
+
+  it("doesn't blame a script that ran for a moment of a long render: no frame, grouped as rendering", () => {
+    const heaviest = {
+      duration: 48,
+      invoker: "#document.onkeydown",
+      invokerType: "event-listener",
+      sourceURL: "https://app.example.com/assets/ui-2b1c.js",
+      sourceFunctionName: "onKeyDown",
+      sourceCharPosition: 22_540,
+    };
+    const attributes = hangAttributes(
+      frameReport({ blockedMs: 2_045, frameDurationMs: 2_123, blockingDurationMs: 1_995, renderMs: 2_060, scripts: [heaviest], heaviest }),
+      { route: "/explore", privacy: MASKED, position: null }
+    );
+    expect(attributes.error_fingerprint).toBe("AppHang:rendering:/explore:2s");
+    expect(attributes.error_stacktrace).toEqual([]);
+    expect(attributes.error_metadata).toMatchObject({ position: "none", render_duration_ms: 2_060 });
+    // What ran is still there to read.
+    expect(attributes.error_metadata!.scripts).toEqual([expect.objectContaining({ source_function: "onKeyDown", duration_ms: 48 })]);
+  });
+
+  it("groups a hang neither a script nor rendering explains as unattributed", () => {
+    const heaviest = { duration: 48, invokerType: "event-listener", sourceURL: "https://app.example.com/a.js" };
+    const attributes = hangAttributes(frameReport({ blockedMs: 2_045, renderMs: 30, scripts: [heaviest], heaviest }), {
+      route: "/explore",
+      privacy: MASKED,
+      position: null,
+    });
+    expect(attributes.error_fingerprint).toBe("AppHang:unattributed:/explore:2s");
+    expect(attributes.error_stacktrace).toEqual([]);
   });
 
   it("groups a frame with no script by its duration: style, layout or paint took the time", () => {

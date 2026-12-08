@@ -168,6 +168,16 @@ describe("HangsListener (Long Animation Frames)", () => {
     });
   });
 
+  it("doesn't read the script of a hang it isn't credited with", async () => {
+    start();
+    deliver!([frame({ renderStart: 1_100, scripts: [script({ duration: 40 })] })]);
+    // Synchronously: there's no position to wait for.
+    expect(hangs()).toHaveLength(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(frameOf(hangs()[0]!)).toBeUndefined();
+    expect(hangs()[0]!.attributes).toMatchObject({ error_fingerprint: "AppHang:rendering:/orders/#:3s" });
+  });
+
   it("uses options.hangThresholdMs", async () => {
     start({ hangThresholdMs: 500 });
     deliver!([frame({ duration: 600 })]);

@@ -15,7 +15,7 @@ import {
   type LoafEntry,
 } from "../hangs/long-animation-frames";
 import { POSITION_WAIT_MS, positionFromEntry, ScriptPositions, type ScriptPosition } from "../hangs/script-positions";
-import { hangAttributes, routeOf, type HangReport } from "../hangs/hang-event";
+import { creditedScript, hangAttributes, routeOf, type HangReport } from "../hangs/hang-event";
 import { epochMs } from "@/common/clock";
 import { DialogPauses } from "../hangs/dialog-pauses";
 import { PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
@@ -30,7 +30,7 @@ export const MAX_HANG_MS = 120_000;
 // Main-thread hangs, sent as `AppHang` exceptions. Where the browser has Long
 // Animation Frames (Chrome, Edge), each frame whose code kept the thread
 // busy (not merely undrawn) for at least `options.hangThresholdMs` is one hang, credited to the
-// script that ran longest in it. Elsewhere (Safari, Firefox) a 1-second timer
+// script that ran longest in it when that script ran for most of it. Elsewhere (Safari, Firefox) a 1-second timer
 // probe measures how late it runs instead: the same event, with no script.
 //
 // The probe rests while nobody is there (`rest()`, after the session's idle
@@ -145,7 +145,7 @@ export class HangsListener extends BaseListener {
     // Built now, so it carries the page the hang happened on, not the one the
     // app moves to while the script's position is read.
     const route = routeOf(globalThis.location);
-    const script = report.heaviest;
+    const script = creditedScript(report);
     const immediate = script ? positionFromEntry(script) : null;
     const seen = this.buildEvent(report, route, immediate);
     if (!script || immediate || !this.positions.canRead(script)) {

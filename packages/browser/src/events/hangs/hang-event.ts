@@ -16,6 +16,13 @@ const MAX_SCRIPTS = 5;
 const MAX_INVOKER_CHARS = 300;
 const MAX_ROUTE_CHARS = 200;
 const MAX_FUNCTION_CHARS = 200;
+// A script is credited with a hang when it ran for at least this much of it.
+// Under that, naming it would blame a handler that took 20 ms for seconds
+// spent elsewhere in the frame.
+const CREDIT_SHARE = 0.5;
+// Invoker types whose invoker is a fixed name (`TimerHandler:setTimeout`,
+// `Response.json.then`), not an element or a script's URL, so it can group.
+const NAMED_INVOKER_TYPES = new Set(["user-callback", "resolve-promise", "reject-promise"]);
 
 export type HangDetector = "long-animation-frame" | "timer-gap";
 
@@ -31,7 +38,7 @@ export interface HangReport {
   pausedMs?: number;
   blockingDurationMs?: number;
   renderMs?: number;
-  /** Long Animation Frames: the scripts the frame ran, and the one it's credited to. */
+  /** Long Animation Frames: the scripts the frame ran, and the one that ran longest. */
   scripts?: ReadonlyArray<LoafScript>;
   heaviest?: LoafScript;
   /** The timer probe: how finely it measures. */
@@ -84,20 +91,48 @@ function functionNameOf(script: LoafScript): string {
 const roundedMs = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined;
 
+const finiteMs = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+
+/** The script a hang is credited to: the one that ran longest, when it ran for at least half of the hang. */
+export function creditedScript(report: HangReport): LoafScript | undefined {
+  const { heaviest } = report;
+  if (!heaviest) return undefined;
+  const ran = finiteMs(heaviest.duration) - finiteMs(heaviest.pauseDuration);
+  return ran >= report.blockedMs * CREDIT_SHARE ? heaviest : undefined;
+}
+
+// What a credited script groups by: its function, or for an anonymous
+// callback what the browser says called it, which tells one timer or promise
+// callback from another's kind where "anonymous" tells nothing.
+function groupNameOf(script: LoafScript, privacy: EffectivePrivacy): string {
+  if (!script.sourceFunctionName && script.invoker && NAMED_INVOKER_TYPES.has(script.invokerType ?? "")) {
+    return truncate({ text: safeScriptText(script.invoker, privacy), maxLength: MAX_FUNCTION_CHARS });
+  }
+  return functionNameOf(script);
+}
+
+/** How a hang groups. */
+export function hangFingerprint(report: HangReport, context: { route: string; privacy: EffectivePrivacy }): string {
+  const bucket = bucketDuration(Math.round(report.blockedMs));
+  if (report.detector === "timer-gap") return `${APP_HANG}:timer:${context.route}:${bucket}`;
+  const credited = creditedScript(report);
+  if (credited) {
+    return `${APP_HANG}:${credited.invokerType || "unknown"}:${context.route}:${groupNameOf(credited, context.privacy)}`;
+  }
+  // No script to credit. With no script at all, or rendering for half of it:
+  // style, layout or paint took the time. Otherwise the browser didn't say.
+  const rendering = !report.scripts?.length || finiteMs(report.renderMs) >= report.blockedMs * CREDIT_SHARE;
+  return `${APP_HANG}:${rendering ? "rendering" : "unattributed"}:${context.route}:${bucket}`;
+}
+
 /** The `exception` attributes of a hang. */
 export function hangAttributes(
   report: HangReport,
   context: { route: string; privacy: EffectivePrivacy; position: ScriptPosition | null }
 ): ErrorEventAttributes {
-  const { heaviest } = report;
+  const credited = creditedScript(report);
   const blocked = Math.round(report.blockedMs);
-  const fingerprint =
-    report.detector === "timer-gap"
-      ? `${APP_HANG}:timer:${context.route}:${bucketDuration(blocked)}`
-      : heaviest
-        ? `${APP_HANG}:${heaviest.invokerType || "unknown"}:${context.route}:${functionNameOf(heaviest)}`
-        : // A frame with no script: style, layout or paint took the time.
-          `${APP_HANG}:rendering:${context.route}:${bucketDuration(blocked)}`;
+  const fingerprint = hangFingerprint(report, context);
 
   const metadata: Record<string, unknown> = {
     detector: report.detector,
@@ -134,13 +169,14 @@ export function hangAttributes(
   return {
     error_type: APP_HANG,
     error_message: hangMessage(blocked),
-    // One frame: the function the browser called. The frame's other scripts
-    // ran beside it, not under it, so they aren't a call stack.
-    error_stacktrace: heaviest?.sourceURL
+    // One frame: the function the browser called, when the hang is its
+    // doing. The frame's other scripts ran beside it, not under it, so they
+    // aren't a call stack.
+    error_stacktrace: credited?.sourceURL
       ? [
           {
-            filename: heaviest.sourceURL,
-            function: functionNameOf(heaviest),
+            filename: credited.sourceURL,
+            function: functionNameOf(credited),
             lineno: context.position?.lineno ?? 0,
             colno: context.position?.colno ?? 0,
           },
