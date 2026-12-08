@@ -17,9 +17,9 @@ import {
 import { POSITION_WAIT_MS, positionFromEntry, ScriptPositions, type ScriptPosition } from "../hangs/script-positions";
 import {
   creditedScript,
+  HANG_MESSAGE,
   hangAttributes,
-  hangFingerprint,
-  messageOf,
+  hangGroup,
   routeOf,
   type HangReport,
 } from "../hangs/hang-event";
@@ -154,8 +154,7 @@ export class HangsListener extends BaseListener {
   };
 
   private report(report: HangReport): void {
-    const message = messageOf(report.kind, report.blockedMs);
-    if (isIgnoredError({ type: APP_HANG, message }, this.config.getConfig()?.options?.errors?.ignore)) {
+    if (isIgnoredError({ type: APP_HANG, message: HANG_MESSAGE }, this.config.getConfig()?.options?.errors?.ignore)) {
       this.logger.log("[hangs-listener] left out by options.errors.ignore");
       return;
     }
@@ -163,7 +162,7 @@ export class HangsListener extends BaseListener {
     // app moves to while the script's position is read.
     const route = routeOf(globalThis.location);
     const { send, skipped } = this.limiter.admit(
-      hangFingerprint(report, { route, privacy: this.config.getPrivacy() }),
+      hangGroup(report, { route, privacy: this.config.getPrivacy() }),
       report.startedAtMs
     );
     if (!send) {

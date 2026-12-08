@@ -693,7 +693,7 @@ describe("wire-format golden contract", () => {
     expect(hang!.timestamp).toBe(msToNs(startedAt));
     expect(without(hang!.attributes ?? {}, ["location"])).toEqual({
       error_type: "AppHang",
-      error_message: "Main thread blocked for 3100ms",
+      error_message: "Page stopped responding",
       error_stacktrace: [
         {
           "error_stacktrace[0].filename": "https://cdn.example.net/widget.js",
@@ -702,7 +702,11 @@ describe("wire-format golden contract", () => {
           "error_stacktrace[0].colno": 0,
         },
       ],
-      error_fingerprint: "AppHang:event-listener:/feed/#:render",
+      error_fingerprint: "AppHang",
+      "error_metadata.cause": "script",
+      "error_metadata.route": "/feed/#",
+      "error_metadata.script_invoker_type": "event-listener",
+      "error_metadata.script_function": "render",
       error_handled: false,
       "error_metadata.detector": "long-animation-frame",
       "error_metadata.kind": "blocked",

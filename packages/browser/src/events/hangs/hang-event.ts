@@ -2,14 +2,23 @@ import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
 import type { EffectivePrivacy } from "@groundcover/rum-core/privacy/config";
 import type { ErrorEventAttributes } from "@groundcover/rum-core/events/types";
 import { truncate } from "@groundcover/rum-core/common/text";
-import { APP_HANG, bucketDuration, hangMessage } from "@groundcover/rum-core/events/errors/hang";
+import { APP_HANG, bucketDuration } from "@groundcover/rum-core/events/errors/hang";
 import type { LoafScript } from "./long-animation-frames";
 import type { ScriptPosition } from "./script-positions";
 
 // A hang is sent as an `exception`, like the React Native SDK's: a frozen page
-// is an error the user lived through, so it lands in the same views and
-// groups by the same rules. `AppHang` is the error type on every platform, and
-// the message and duration buckets are the React Native SDK's too.
+// is an error the user lived through, so it lands in the same views.
+// `AppHang` is the error type on every platform, and the duration buckets are
+// the React Native SDK's too.
+//
+// Every hang carries the same message and the same fingerprint, so a view that
+// lists exceptions by those shows the app's hangs as one, with its count and
+// the people it reached. A message with the duration in it (the React Native
+// SDK's) made each hang its own row. What tells hangs apart is in the
+// metadata: the kind, the cause, the route and the duration.
+
+/** The message of every hang. */
+export const HANG_MESSAGE = "Page stopped responding";
 
 // How many of a frame's scripts go in the metadata, longest first.
 const MAX_SCRIPTS = 5;
@@ -35,10 +44,8 @@ export type HangDetector = "long-animation-frame" | "timer-gap";
  */
 export type HangKind = "blocked" | "slow-frame";
 
-/** The message of a hang: every SDK's for a blocked thread, the browser's own for a slow frame. */
-export function messageOf(kind: HangKind, durationMs: number): string {
-  return kind === "slow-frame" ? `Frame took ${Math.round(durationMs)}ms to draw` : hangMessage(durationMs);
-}
+/** What a hang is put down to. `script`: the one credited, the event's stack frame. */
+export type HangCause = "script" | "rendering" | "unattributed" | "slow-frame" | "timer";
 
 /** One hang, as a detector measured it. */
 export interface HangReport {
@@ -130,19 +137,28 @@ function groupNameOf(script: LoafScript, privacy: EffectivePrivacy): string {
   return functionNameOf(script);
 }
 
-/** How a hang groups. */
-export function hangFingerprint(report: HangReport, context: { route: string; privacy: EffectivePrivacy }): string {
-  const bucket = bucketDuration(Math.round(report.blockedMs));
-  if (report.detector === "timer-gap") return `${APP_HANG}:timer:${context.route}:${bucket}`;
-  if (report.kind === "slow-frame") return `${APP_HANG}:slow-frame:${context.route}:${bucket}`;
-  const credited = creditedScript(report);
-  if (credited) {
-    return `${APP_HANG}:${credited.invokerType || "unknown"}:${context.route}:${groupNameOf(credited, context.privacy)}`;
-  }
+/** What the hang is put down to. */
+export function hangCause(report: HangReport): HangCause {
+  if (report.detector === "timer-gap") return "timer";
+  if (report.kind === "slow-frame") return "slow-frame";
+  if (creditedScript(report)) return "script";
   // No script to credit. With no script at all, or rendering for half of it:
   // style, layout or paint took the time. Otherwise the browser didn't say.
   const rendering = !report.scripts?.length || finiteMs(report.renderMs) >= report.blockedMs * CREDIT_SHARE;
-  return `${APP_HANG}:${rendering ? "rendering" : "unattributed"}:${context.route}:${bucket}`;
+  return rendering ? "rendering" : "unattributed";
+}
+
+/**
+ * Which hangs are the same hang happening again, for the limiter: the cause
+ * on the route, with the credited script's caller and function, or the
+ * duration where there's no script. Not sent: every hang's fingerprint is
+ * the same.
+ */
+export function hangGroup(report: HangReport, context: { route: string; privacy: EffectivePrivacy }): string {
+  const credited = creditedScript(report);
+  return credited
+    ? `${credited.invokerType || "unknown"}:${context.route}:${groupNameOf(credited, context.privacy)}`
+    : `${hangCause(report)}:${context.route}:${bucketDuration(Math.round(report.blockedMs))}`;
 }
 
 /** The `exception` attributes of a hang. */
@@ -152,11 +168,12 @@ export function hangAttributes(
 ): ErrorEventAttributes {
   const credited = creditedScript(report);
   const blocked = Math.round(report.blockedMs);
-  const fingerprint = hangFingerprint(report, context);
 
   const metadata: Record<string, unknown> = {
     detector: report.detector,
     kind: report.kind,
+    cause: hangCause(report),
+    route: context.route,
     hang_duration_ms: blocked,
     hang_started_at: Math.round(report.startedAtMs),
     // Detected only once the thread is free again: a page that never came
@@ -173,6 +190,11 @@ export function hangAttributes(
     metadata.blocking_duration_ms = roundedMs(report.blockingDurationMs);
     metadata.render_duration_ms = roundedMs(report.renderMs) ?? 0;
     metadata.position = context.position?.source ?? "none";
+    if (credited) {
+      // The credited script, as hangs used to group by it: to filter and count by.
+      metadata.script_invoker_type = credited.invokerType || "unknown";
+      metadata.script_function = groupNameOf(credited, context.privacy);
+    }
     // The longest few, longest first. Invokers and URLs: redacted as the page URL's are.
     metadata.scripts = [...(report.scripts ?? [])]
       .sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0))
@@ -191,7 +213,7 @@ export function hangAttributes(
 
   return {
     error_type: APP_HANG,
-    error_message: messageOf(report.kind, blocked),
+    error_message: HANG_MESSAGE,
     // One frame: the function the browser called, when the hang is its
     // doing. The frame's other scripts ran beside it, not under it, so they
     // aren't a call stack.
@@ -205,7 +227,7 @@ export function hangAttributes(
           },
         ]
       : [],
-    error_fingerprint: fingerprint,
+    error_fingerprint: APP_HANG,
     // The user couldn't use the page: nothing handled it.
     error_handled: false,
     error_metadata: metadata,

@@ -108,14 +108,14 @@ test.describe("RUM SDK | Main-thread hangs", () => {
       "error_metadata.recovered": true,
     });
     const blocked = hang!.attributes!["error_metadata.hang_duration_ms"] as number;
-    expect(hang!.attributes!.error_message).toBe(`Main thread blocked for ${blocked}ms`);
+    expect(hang!.attributes!.error_message).toBe("Page stopped responding");
     // Long Animation Frames measures the frame; the probe's 1 s tick can
     // start up to a second into the block.
     expect(blocked).toBeGreaterThanOrEqual(frames ? 3_000 : 2_000);
     expect(blocked).toBeLessThan(5_000);
     if (!frames) {
       expect(hang!.attributes).toMatchObject({ "error_metadata.precision_ms": 1_000 });
-      expect(hang!.attributes!.error_fingerprint).toMatch(/^AppHang:timer:\/:\ds$/);
+      expect(hang!.attributes!.error_fingerprint).toBe("AppHang");
     }
   });
 
@@ -128,7 +128,7 @@ test.describe("RUM SDK | Main-thread hangs", () => {
     const [hang] = await waitForHangs(collector);
     expect(hang!.attributes).toMatchObject({
       "error_metadata.detector": "long-animation-frame",
-      error_fingerprint: expect.stringMatching(/^AppHang:event-listener:\/:/),
+      error_fingerprint: "AppHang",
     });
     expect(["script-text", "source-line"]).toContain(hang!.attributes!["error_metadata.position"]);
     const frame = frameOf(hang!)!;

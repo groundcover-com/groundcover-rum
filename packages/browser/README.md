@@ -501,14 +501,17 @@ groundcover.stopReplayRecording();
 From `2.5.0`. The SDK sends two kinds of `exception` without any code from you: `AppHang`, when
 the main thread was blocked long enough that the page stopped responding, and `PageCrash`, when a
 page died while the user was looking at it. These are the error types the React Native SDK sends,
-so they land in the same views and group by the same rules. Both are on by default; if you pass an
+so they land in the same views. Both are on by default; if you pass an
 explicit `enabledEvents` list, add `"hangs"` and `"crashes"` to it. `options.errors.ignore`,
 `beforeSend` and `enrichEvent` apply to both.
 
 ### Hangs (`AppHang`)
 
-A hang is sent once the main thread is free again, with the message
-`Main thread blocked for <n>ms` and `error_metadata.hang_duration_ms`. Its timestamp is when the
+A hang is sent once the main thread is free again. Every hang has the same message,
+`Page stopped responding`, and the same fingerprint, `AppHang`, so a list of exceptions shows the
+app's hangs as one, with its count and the people it reached; what tells them apart is in
+`error_metadata`: the `kind`, the `cause`, the `route` and `hang_duration_ms`. (The React Native
+SDK's message carries the duration, so its hangs list one by one.) A hang's timestamp is when the
 block started, by the wall clock, so it's right even after the computer slept.
 
 - **Chrome and Edge** report hangs through
@@ -520,13 +523,15 @@ block started, by the wall clock, so it's right even after the computer slept.
     frame, which is in `error_metadata.frame_duration_ms`.
   - **`slow-frame`**: the frame took that long to reach the screen while the thread was mostly
     idle, as on a page still waiting for its stylesheets. The page looked frozen though none of
-    your code was running. Its message is `Frame took <n>ms to draw`, its duration is the frame's,
-    and it has no stack frame.
+    your code was running. Its duration is the frame's, and it has no stack frame.
 - **The script.** A `blocked` hang is credited to the script that ran longest in the frame when
   that script ran for at least half of the hang. It becomes the event's one stack frame (file,
-  function, line and column, so your source maps resolve it). A hang no script ran half of has no
-  stack frame: the time went to rendering (`error_metadata.render_duration_ms`) or the browser
-  didn't say. Either way `error_metadata.scripts` lists the frame's five longest scripts with what
+  function, line and column, so your source maps resolve it), and `error_metadata.cause` is
+  `script`, with `script_invoker_type` (such as `event-listener`) and `script_function`; an
+  anonymous timer or promise callback is named by what called it, such as `Response.json.then`. A
+  hang no script ran half of has no stack frame: its cause is `rendering` (rendering took half of
+  it, in `error_metadata.render_duration_ms`, or the frame ran no script) or `unattributed` (the
+  browser didn't say). Either way `error_metadata.scripts` lists the frame's five longest scripts with what
   started each, such as `BUTTON#pay.onclick`. URLs in those are redacted as the page URL is.
 - **The line and column.** When the browser gives only an offset into the script, the SDK reads the
   script's text to find the line: usually from the HTTP cache, once per position in a script, and
@@ -547,18 +552,17 @@ block started, by the wall clock, so it's right even after the computer slept.
   browser's "Leave site?" prompt open; anything while the page is hidden or frozen, or while the
   computer sleeps; and any block longer than 2 minutes, which is the browser or the computer
   pausing the page rather than the page's own code.
-- **Grouping:** by what started the credited script (its `invoker_type`, such as
-  `event-listener`), its function and the route, with every path segment that holds a digit
-  replaced (`/orders/#` for `/orders/1234`). An anonymous timer or promise callback is grouped by
-  what called it, such as `Response.json.then`. A hang with no credited script is grouped as
-  `rendering`, `unattributed` or `slow-frame`, by the route and its duration in whole seconds
-  (`<1s`, `3s`, … `30s+`).
-- **A hang that repeats is sent three times, then once a minute.** Each group sends its first three
-  hangs on a page, each with its own duration; after those, at most one a minute, with
-  `error_metadata.skipped_hangs`: how many of its group weren't sent since the last. Other groups
-  on the page aren't affected, and [deduplication](#deduplication) doesn't merge hangs. To send
-  fewer, raise `hangThresholdMs` or leave them out with [`errors.ignore`](#leaving-out-exceptions)
-  (a slow frame by its own message).
+- **Telling hangs apart:** `error_metadata.cause` is `script`, `rendering`, `unattributed`,
+  `slow-frame`, or `timer` in Safari and Firefox, and `error_metadata.route` is the page's route,
+  with every path segment that holds a digit replaced (`/orders/#` for `/orders/1234`). Filter and
+  count by those, and by `script_function`, to find where the app hangs and why.
+- **A hang that repeats is sent three times, then once a minute.** Hangs with the same cause on the
+  same route (and the same credited script, or the same duration in whole seconds where there's
+  none) are one hang repeating. Its first three on a page are sent, each with its own duration;
+  after those, at most one a minute, with `error_metadata.skipped_hangs`: how many weren't sent
+  since the last. Other hangs on the page aren't affected, and [deduplication](#deduplication)
+  doesn't merge hangs. To send fewer, raise `hangThresholdMs`; to send none, leave them out with
+  [`errors.ignore`](#leaving-out-exceptions).
 
 In Chrome and Edge the SDK doesn't wrap your callbacks to report errors hidden as `"Script error."`
 (see [below](#errors-hidden-as-script-error)): Long Animation Frames credit the function the browser
