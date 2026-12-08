@@ -711,6 +711,7 @@ describe("wire-format golden contract", () => {
       "error_metadata.frame_duration_ms": 3_100,
       "error_metadata.paused_ms": 0,
       "error_metadata.blocking_duration_ms": 3_050,
+      "error_metadata.render_duration_ms": 0,
       "error_metadata.position": "none",
       "error_metadata.scripts": [
         {

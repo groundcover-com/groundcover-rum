@@ -6,7 +6,14 @@ import { APP_HANG, hangMessage } from "@groundcover/rum-core/events/errors/hang"
 import type { EnrichedEvent } from "@groundcover/rum-core/events/types";
 import type { SDKOptions } from "../../config/types";
 import { resolveHangThresholdMs } from "../hangs/hang-threshold";
-import { heaviestScript, observeLongAnimationFrames, pausedMs, type LoafEntry } from "../hangs/long-animation-frames";
+import {
+  busyMs,
+  heaviestScript,
+  observeLongAnimationFrames,
+  pausedMs,
+  renderMs,
+  type LoafEntry,
+} from "../hangs/long-animation-frames";
 import { POSITION_WAIT_MS, positionFromEntry, ScriptPositions, type ScriptPosition } from "../hangs/script-positions";
 import { hangAttributes, routeOf, type HangReport } from "../hangs/hang-event";
 import { epochMs } from "@/common/clock";
@@ -22,7 +29,7 @@ export const MAX_HANG_MS = 120_000;
 
 // Main-thread hangs, sent as `AppHang` exceptions. Where the browser has Long
 // Animation Frames (Chrome, Edge), each frame whose code kept the thread
-// busy for at least `options.hangThresholdMs` is one hang, credited to the
+// busy (not merely undrawn) for at least `options.hangThresholdMs` is one hang, credited to the
 // script that ran longest in it. Elsewhere (Safari, Firefox) a 1-second timer
 // probe measures how late it runs instead: the same event, with no script.
 //
@@ -90,7 +97,9 @@ export class HangsListener extends BaseListener {
       // count it, but not every Chrome build does, so the SDK's own record of
       // open dialogs counts too.
       const paused = Math.max(pausedMs(entry), this.dialogs.overlapMs(entry.startTime, entry.startTime + entry.duration));
-      const blocked = entry.duration - paused;
+      // A frame that long is the machine asleep, however little of it was busy.
+      if (entry.duration - paused > MAX_HANG_MS) return;
+      const blocked = busyMs(entry) - paused;
       if (!isHang(blocked, this.threshold)) return;
       this.report({
         detector: "long-animation-frame",
@@ -99,6 +108,7 @@ export class HangsListener extends BaseListener {
         frameDurationMs: entry.duration,
         pausedMs: paused,
         blockingDurationMs: entry.blockingDuration,
+        renderMs: renderMs(entry),
         scripts: entry.scripts,
         heaviest: heaviestScript(entry),
       });

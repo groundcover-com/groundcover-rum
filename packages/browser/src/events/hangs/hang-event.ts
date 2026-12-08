@@ -26,10 +26,11 @@ export interface HangReport {
   startedAtMs: number;
   /** How long the app's code kept it busy: pauses in dialogs are left out. */
   blockedMs: number;
-  /** Long Animation Frames: the whole frame, its pauses, and the part past 50 ms per task. */
+  /** Long Animation Frames: the whole frame, its pauses, the part past 50 ms per task, and its rendering. */
   frameDurationMs?: number;
   pausedMs?: number;
   blockingDurationMs?: number;
+  renderMs?: number;
   /** Long Animation Frames: the scripts the frame ran, and the one it's credited to. */
   scripts?: ReadonlyArray<LoafScript>;
   heaviest?: LoafScript;
@@ -112,6 +113,7 @@ export function hangAttributes(
     metadata.frame_duration_ms = roundedMs(report.frameDurationMs);
     metadata.paused_ms = roundedMs(report.pausedMs) ?? 0;
     metadata.blocking_duration_ms = roundedMs(report.blockingDurationMs);
+    metadata.render_duration_ms = roundedMs(report.renderMs) ?? 0;
     metadata.position = context.position?.source ?? "none";
     // The longest few, longest first. Invokers and URLs: redacted as the page URL's are.
     metadata.scripts = [...(report.scripts ?? [])]

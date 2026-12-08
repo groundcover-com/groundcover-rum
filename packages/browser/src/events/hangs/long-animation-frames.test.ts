@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  busyMs,
   heaviestScript,
   observeLongAnimationFrames,
   pausedMs,
+  renderMs,
   supportsLongAnimationFrames,
 } from "./long-animation-frames";
 
@@ -48,6 +50,28 @@ describe("Long Animation Frames", () => {
       scripts: [{ duration: 4_000, pauseDuration: 3_000 }, { pauseDuration: 500 }, { pauseDuration: Number.NaN }, { pauseDuration: -5 }, {}],
     };
     expect(pausedMs(entry)).toBe(3_500);
+  });
+
+  it("counts the time the thread was busy, not how long the frame took to be drawn", () => {
+    // One 3.1 s task: all of it but the first 50 ms is blocking.
+    expect(busyMs({ startTime: 0, duration: 3_100, blockingDuration: 3_050 })).toBe(3_100);
+    // A page waiting for its stylesheets: 2.8 s until it was drawn, no task over 50 ms.
+    expect(busyMs({ startTime: 0, duration: 2_814, blockingDuration: 0 })).toBe(0);
+    // Ten seconds undrawn around 400 ms of work.
+    expect(busyMs({ startTime: 0, duration: 10_468, blockingDuration: 347 })).toBe(397);
+    // Never more than the frame.
+    expect(busyMs({ startTime: 0, duration: 3_000, blockingDuration: 2_990 })).toBe(3_000);
+  });
+
+  it("falls back to the frame's duration where the browser gives no blocking time", () => {
+    expect(busyMs({ startTime: 0, duration: 3_100 })).toBe(3_100);
+    expect(busyMs({ startTime: 0, duration: 3_100, blockingDuration: Number.NaN })).toBe(3_100);
+  });
+
+  it("measures rendering from when it started to the frame's end, and none for a frame that drew nothing", () => {
+    expect(renderMs({ startTime: 1_000, duration: 3_000, renderStart: 1_800 })).toBe(2_200);
+    expect(renderMs({ startTime: 1_000, duration: 3_000, renderStart: 0 })).toBe(0);
+    expect(renderMs({ startTime: 1_000, duration: 3_000 })).toBe(0);
   });
 
   it("credits the script that ran longest, the first of equals", () => {

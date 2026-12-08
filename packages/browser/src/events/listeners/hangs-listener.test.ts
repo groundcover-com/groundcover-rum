@@ -144,6 +144,30 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(hangs()).toHaveLength(0);
   });
 
+  it("doesn't send a frame that took long to be drawn while the thread was idle", async () => {
+    start();
+    deliver!([
+      // A page waiting for its stylesheets, and one undrawn around a little work.
+      frame({ duration: 2_814, blockingDuration: 0, scripts: [] }),
+      frame({ duration: 10_468, blockingDuration: 347, scripts: [script({ duration: 211 })] }),
+    ]);
+    await settle();
+    expect(hangs()).toHaveLength(0);
+  });
+
+  it("sends how long the thread was busy, with the frame's whole duration and its rendering beside it", async () => {
+    start();
+    deliver!([frame({ duration: 4_000, blockingDuration: 3_050, renderStart: 4_900 })]);
+    await settle();
+    expect(hangs()[0]!.attributes).toMatchObject({
+      error_message: "Main thread blocked for 3100ms",
+      "error_metadata.hang_duration_ms": 3_100,
+      "error_metadata.frame_duration_ms": 4_000,
+      "error_metadata.blocking_duration_ms": 3_050,
+      "error_metadata.render_duration_ms": 100,
+    });
+  });
+
   it("uses options.hangThresholdMs", async () => {
     start({ hangThresholdMs: 500 });
     deliver!([frame({ duration: 600 })]);
@@ -173,7 +197,7 @@ describe("HangsListener (Long Animation Frames)", () => {
     // The browser counted none of it: 500 ms of code.
     deliver!([frame({ duration: 3_500, scripts: [script({ duration: 3_400, pauseDuration: 0 })] })]);
     // It counted it too: not twice.
-    deliver!([frame({ duration: 5_500, scripts: [script({ duration: 5_400, pauseDuration: 3_000 })] })]);
+    deliver!([frame({ duration: 5_500, blockingDuration: 5_450, scripts: [script({ duration: 5_400, pauseDuration: 3_000 })] })]);
     await settle();
     expect(hangs()).toHaveLength(1);
     expect(hangs()[0]!.attributes).toMatchObject({
