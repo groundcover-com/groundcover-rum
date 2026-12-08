@@ -7,13 +7,16 @@ import type { LoafScript } from "./long-animation-frames";
  *
  * Newer Chrome versions give the line and column. Others give only an offset
  * into the script's text, so the SDK reads the text (from the HTTP cache,
- * usually) and counts lines itself. It reads only scripts from the page's own
- * origin, and never the page itself, at the URL it loaded at or its current
- * one (an inline script's offset counts from its element, not the page). An
- * HTML answer is never read. A Content-Security-Policy whose `connect-src`
- * leaves out the page's origin blocks the read, and reports it if it reports
+ * usually) and counts lines itself. It reads scripts from the page's own
+ * origin, and from another origin (a CDN) only when the page itself loads a
+ * script from there with CORS, as every module script is: a read the server
+ * hasn't allowed would fail, and write a CORS error in the page's console. It
+ * never reads the page itself, at the URL it loaded at or its current one (an
+ * inline script's offset counts from its element, not the page). An HTML
+ * answer is never read. A Content-Security-Policy whose `connect-src` leaves
+ * out the script's origin blocks the read, and reports it if it reports
  * violations; after a read the browser refuses, or one that takes longer than
- * a hang waits for it, the SDK reads no more on this page.
+ * a hang waits for it, the SDK reads no more from that origin on this page.
  */
 export type ScriptPosition = {
   lineno: number;
@@ -57,8 +60,12 @@ export function positionAt(text: string, offset: number): Position | null {
 export class ScriptPositions {
   // Each script position at most once per page.
   private readonly positions = new Map<string, Promise<Position | null>>();
-  // A read was refused (the network, the page's CSP) or stalled: no more on this page.
-  private blocked = false;
+  // Origins a read was refused from (the network, the page's CSP, CORS) or
+  // stalled on: no more from them on this page.
+  private readonly blocked = new Set<string>();
+  // Other origins the page was seen loading a script from with CORS. They
+  // stay: a script element can be removed once it has run.
+  private readonly corsOrigins = new Set<string>();
 
   constructor(private readonly fetch: typeof globalThis.fetch | null = pageFetch) {}
 
@@ -68,11 +75,10 @@ export class ScriptPositions {
    */
   canRead(script: LoafScript): boolean {
     return (
-      !this.blocked &&
       this.fetch !== null &&
       isOffset(script.sourceCharPosition) &&
       script.sourceCharPosition > 0 &&
-      readableUrl(script) !== null
+      this.readableUrl(script) !== null
     );
   }
 
@@ -80,7 +86,7 @@ export class ScriptPositions {
   async lookup(script: LoafScript): Promise<ScriptPosition | null> {
     try {
       if (!this.canRead(script)) return null;
-      const url = readableUrl(script)!;
+      const url = this.readableUrl(script)!;
       const offset = script.sourceCharPosition as number;
       const key = `${url}#${offset}`;
       let position = this.positions.get(key);
@@ -104,7 +110,7 @@ export class ScriptPositions {
         signal: globalThis.AbortSignal?.timeout?.(POSITION_WAIT_MS),
       });
     } catch {
-      this.blocked = true;
+      this.blocked.add(new URL(url).origin);
       return null;
     }
     try {
@@ -116,20 +122,51 @@ export class ScriptPositions {
       return null;
     }
   }
+
+  // The script's URL, if the SDK may read it: from the page's own origin or
+  // one the page loads scripts from with CORS, not from an origin a read
+  // failed on, and not the page itself, whose inline scripts count offsets
+  // from their own start: at the URL it loaded at, or at its current one
+  // after a pushState.
+  private readableUrl(script: LoafScript): string | null {
+    try {
+      const location = globalThis.location;
+      if (!script.sourceURL || !location) return null;
+      const url = new URL(script.sourceURL, location.href);
+      if (!/^https?:$/.test(url.protocol) || this.blocked.has(url.origin)) return null;
+      if (url.origin !== location.origin && !this.loadsWithCors(url.origin)) return null;
+      url.hash = "";
+      const pages = [globalThis.performance?.getEntriesByType?.("navigation")[0]?.name, location.href];
+      return pages.some((page) => page?.split("#")[0] === url.href) ? null : url.href;
+    } catch {
+      return null;
+    }
+  }
+
+  // Whether the page loads a script from this origin in a way that needs the
+  // server's CORS headers: a module script or a preloaded module, or a classic
+  // script with `crossorigin`. A script loaded without it says nothing about
+  // whether a read would be allowed.
+  private loadsWithCors(origin: string): boolean {
+    if (this.corsOrigins.has(origin)) return true;
+    const elements = globalThis.document?.querySelectorAll?.<HTMLScriptElement | HTMLLinkElement>(
+      'script[src], link[rel~="modulepreload"][href]'
+    );
+    for (const element of elements ?? []) {
+      const address = element instanceof HTMLLinkElement ? element.href : element.src;
+      const cors = element instanceof HTMLLinkElement || element.type === "module" || element.hasAttribute("crossorigin");
+      if (cors && originOf(address) === origin) {
+        this.corsOrigins.add(origin);
+        return true;
+      }
+    }
+    return false;
+  }
 }
 
-// The script's URL, if it's from the page's own origin and isn't the page
-// itself, whose inline scripts count offsets from their own start: at the URL
-// it loaded at, or at its current one after a pushState.
-function readableUrl(script: LoafScript): string | null {
+function originOf(address: string): string | null {
   try {
-    const location = globalThis.location;
-    if (!script.sourceURL || !location) return null;
-    const url = new URL(script.sourceURL, location.href);
-    if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return null;
-    url.hash = "";
-    const pages = [globalThis.performance?.getEntriesByType?.("navigation")[0]?.name, location.href];
-    return pages.some((page) => page?.split("#")[0] === url.href) ? null : url.href;
+    return new URL(address).origin;
   } catch {
     return null;
   }

@@ -69,7 +69,12 @@ describe("ScriptPositions", () => {
   afterEach(() => {
     globalThis.fetch = fetchStub as unknown as typeof fetch;
     vi.restoreAllMocks();
+    document.head.innerHTML = "";
   });
+
+  const CDN_SCRIPT = "https://cdn.example.net/assets/vendor-91c2.js";
+  // A tag in the page's head, as the app's HTML would have it.
+  const pageLoads = (html: string) => document.head.insertAdjacentHTML("beforeend", html);
 
   const script = (overrides: Record<string, unknown> = {}) => ({
     sourceURL: APP_SCRIPT,
@@ -103,12 +108,49 @@ describe("ScriptPositions", () => {
     expect(fetchStub).toHaveBeenCalledTimes(1);
   });
 
-  it("doesn't read a cross-origin script", async () => {
+  it("doesn't read a cross-origin script the page loads without CORS: the read would fail in the console", async () => {
+    pageLoads('<script src="https://cdn.example.net/widget.js"></script>');
     const positions = new ScriptPositions();
     const crossOrigin = script({ sourceURL: "https://cdn.example.net/widget.js" });
     expect(positions.canRead(crossOrigin)).toBe(false);
     await expect(positions.lookup(crossOrigin)).resolves.toBeNull();
     expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a module script", '<script type="module" src="https://cdn.example.net/assets/index-3f9a.js"></script>'],
+    ["a classic script with crossorigin", '<script crossorigin src="https://cdn.example.net/assets/index-3f9a.js"></script>'],
+    ["a preloaded module", '<link rel="modulepreload" href="https://cdn.example.net/assets/index-3f9a.js">'],
+  ])("reads a script from an origin the page loads %s from", async (_what, html) => {
+    pageLoads(html);
+    const positions = new ScriptPositions();
+    // Another file of that origin: a chunk the entry script imported.
+    await expect(positions.lookup(script({ sourceURL: CDN_SCRIPT }))).resolves.toEqual({
+      lineno: 2,
+      colno: 7,
+      source: "script-text",
+    });
+    const [url, init] = fetchStub.mock.calls[0]!;
+    expect(url).toBe(CDN_SCRIPT);
+    // Without the page's cookies: `same-origin` sends none to another origin.
+    expect(init).toMatchObject({ cache: "force-cache", credentials: "same-origin" });
+  });
+
+  it("keeps reading from an origin after its script element is removed", () => {
+    pageLoads('<script type="module" src="https://cdn.example.net/assets/index-3f9a.js"></script>');
+    const positions = new ScriptPositions();
+    expect(positions.canRead(script({ sourceURL: CDN_SCRIPT }))).toBe(true);
+    document.head.innerHTML = "";
+    expect(positions.canRead(script({ sourceURL: CDN_SCRIPT }))).toBe(true);
+  });
+
+  it("after a read fails on one origin, still reads from another", async () => {
+    pageLoads('<script type="module" src="https://cdn.example.net/assets/index-3f9a.js"></script>');
+    fetchStub.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const positions = new ScriptPositions();
+    await expect(positions.lookup(script({ sourceURL: CDN_SCRIPT }))).resolves.toBeNull();
+    expect(positions.canRead(script({ sourceURL: CDN_SCRIPT, sourceCharPosition: 2 }))).toBe(false);
+    await expect(positions.lookup(script())).resolves.toMatchObject({ lineno: 2, colno: 7 });
   });
 
   it("doesn't read the page itself, whose inline scripts count offsets from their own start", () => {
@@ -136,7 +178,7 @@ describe("ScriptPositions", () => {
     await expect(new ScriptPositions().lookup(script())).resolves.toBeNull();
   });
 
-  it("has no position when the read fails, and reads no more on this page: a CSP may have refused it", async () => {
+  it("has no position when the read fails, and reads no more from that origin on this page: a CSP may have refused it", async () => {
     fetchStub.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const positions = new ScriptPositions();
     await expect(positions.lookup(script())).resolves.toBeNull();
@@ -145,7 +187,7 @@ describe("ScriptPositions", () => {
     expect(fetchStub).toHaveBeenCalledTimes(1);
   });
 
-  it("gives up a read that stalls, and reads no more on this page", async () => {
+  it("gives up a read that stalls, and reads no more from that origin on this page", async () => {
     const stall = new AbortController();
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(stall.signal);
     fetchStub.mockImplementationOnce(
