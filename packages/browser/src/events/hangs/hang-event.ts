@@ -2,14 +2,13 @@ import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
 import type { EffectivePrivacy } from "@groundcover/rum-core/privacy/config";
 import type { ErrorEventAttributes } from "@groundcover/rum-core/events/types";
 import { truncate } from "@groundcover/rum-core/common/text";
-import { APP_HANG, bucketDuration } from "@groundcover/rum-core/events/errors/hang";
+import { APP_HANG } from "@groundcover/rum-core/events/errors/hang";
 import type { LoafScript } from "./long-animation-frames";
 import type { ScriptPosition } from "./script-positions";
 
 // A hang is sent as an `exception`, like the React Native SDK's: a frozen page
 // is an error the user lived through, so it lands in the same views.
-// `AppHang` is the error type on every platform, and the duration buckets are
-// the React Native SDK's too.
+// `AppHang` is the error type on every platform.
 //
 // Every hang carries the same message and the same fingerprint, so a view that
 // lists exceptions by those shows the app's hangs as one, with its count and
@@ -148,23 +147,10 @@ export function hangCause(report: HangReport): HangCause {
   return rendering ? "rendering" : "unattributed";
 }
 
-/**
- * Which hangs are the same hang happening again, for the limiter: the cause
- * on the route, with the credited script's caller and function, or the
- * duration where there's no script. Not sent: every hang's fingerprint is
- * the same.
- */
-export function hangGroup(report: HangReport, context: { route: string; privacy: EffectivePrivacy }): string {
-  const credited = creditedScript(report);
-  return credited
-    ? `${credited.invokerType || "unknown"}:${context.route}:${groupNameOf(credited, context.privacy)}`
-    : `${hangCause(report)}:${context.route}:${bucketDuration(Math.round(report.blockedMs))}`;
-}
-
 /** The `exception` attributes of a hang. */
 export function hangAttributes(
   report: HangReport,
-  context: { route: string; privacy: EffectivePrivacy; position: ScriptPosition | null; skipped?: number }
+  context: { route: string; privacy: EffectivePrivacy; position: ScriptPosition | null }
 ): ErrorEventAttributes {
   const credited = creditedScript(report);
   const blocked = Math.round(report.blockedMs);
@@ -180,8 +166,6 @@ export function hangAttributes(
     // back is a PageCrash, found on the next load.
     recovered: true,
   };
-  // Hangs of this group that weren't sent since the last one that was.
-  if (context.skipped) metadata.skipped_hangs = context.skipped;
   if (report.detector === "timer-gap") {
     metadata.precision_ms = report.precisionMs;
   } else {

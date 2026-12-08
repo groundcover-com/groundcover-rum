@@ -19,11 +19,9 @@ import {
   creditedScript,
   HANG_MESSAGE,
   hangAttributes,
-  hangGroup,
   routeOf,
   type HangReport,
 } from "../hangs/hang-event";
-import { HangLimiter } from "../hangs/hang-limiter";
 import { epochMs } from "@/common/clock";
 import { DialogPauses } from "../hangs/dialog-pauses";
 import { PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
@@ -48,7 +46,6 @@ export const MAX_HANG_MS = 120_000;
 export class HangsListener extends BaseListener {
   private readonly positions = new ScriptPositions();
   private readonly dialogs = new DialogPauses();
-  private readonly limiter = new HangLimiter();
   private threshold = 0;
   private stopObserving: (() => void) | null = null;
   private probe: TimerGapProbe | null = null;
@@ -81,7 +78,6 @@ export class HangsListener extends BaseListener {
     this.dialogs.stop();
     globalThis.removeEventListener?.("pagehide", this.sendPending, true);
     this.pending.clear();
-    this.limiter.clear();
   }
 
   /** Nobody has been here for the session's idle timeout: the probe stops. */
@@ -161,17 +157,9 @@ export class HangsListener extends BaseListener {
     // Built now, so it carries the page the hang happened on, not the one the
     // app moves to while the script's position is read.
     const route = routeOf(globalThis.location);
-    const { send, skipped } = this.limiter.admit(
-      hangGroup(report, { route, privacy: this.config.getPrivacy() }),
-      report.startedAtMs
-    );
-    if (!send) {
-      this.logger.log("[hangs-listener] not sent: its group was sent in the last minute");
-      return;
-    }
     const script = creditedScript(report);
     const immediate = script ? positionFromEntry(script) : null;
-    const seen = this.buildEvent(report, route, immediate, skipped);
+    const seen = this.buildEvent(report, route, immediate);
     if (!script || immediate || !this.positions.canRead(script)) {
       this.queueEvent(seen);
       return;
@@ -185,7 +173,7 @@ export class HangsListener extends BaseListener {
       if (!this.active || !this.pending.delete(seen)) return;
       try {
         if (!position) return this.queueEvent(seen);
-        const event = this.buildEvent(report, route, position, skipped);
+        const event = this.buildEvent(report, route, position);
         // The page the platform stamped when the hang was seen.
         for (const key of this.enricher.reservedAttributeKeys) event.attributes![key] = seen.attributes?.[key];
         this.queueEvent(event);
@@ -201,14 +189,14 @@ export class HangsListener extends BaseListener {
     this.pending.clear();
   };
 
-  buildEvent(report: HangReport, route: string, position: ScriptPosition | null, skipped = 0): EnrichedEvent {
+  buildEvent(report: HangReport, route: string, position: ScriptPosition | null): EnrichedEvent {
     return this.enricher.enrich({
       type: "exception",
       // When the thread stopped, not when it was seen: a hang is known only
       // after it ends, after the input it held up.
       timestamp: msToNs(report.startedAtMs),
-      attributes: hangAttributes(report, { route, privacy: this.config.getPrivacy(), position, skipped }),
-      // No `dedup`: each hang sent is its own occurrence, with its own duration.
+      attributes: hangAttributes(report, { route, privacy: this.config.getPrivacy(), position }),
+      // No `dedup`: each hang is its own occurrence, with its own duration.
     });
   }
 

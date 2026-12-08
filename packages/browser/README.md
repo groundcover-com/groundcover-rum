@@ -556,13 +556,9 @@ block started, by the wall clock, so it's right even after the computer slept.
   `slow-frame`, or `timer` in Safari and Firefox, and `error_metadata.route` is the page's route,
   with every path segment that holds a digit replaced (`/orders/#` for `/orders/1234`). Filter and
   count by those, and by `script_function`, to find where the app hangs and why.
-- **A hang that repeats is sent three times, then once a minute.** Hangs with the same cause on the
-  same route (and the same credited script, or the same duration in whole seconds where there's
-  none) are one hang repeating. Its first three on a page are sent, each with its own duration;
-  after those, at most one a minute, with `error_metadata.skipped_hangs`: how many weren't sent
-  since the last. Other hangs on the page aren't affected, and [deduplication](#deduplication)
-  doesn't merge hangs. To send fewer, raise `hangThresholdMs`; to send none, leave them out with
-  [`errors.ignore`](#leaving-out-exceptions).
+- **Every hang is sent**, with its own duration: there's no limit per session, and
+  [deduplication](#deduplication) doesn't merge them. To send fewer, raise `hangThresholdMs`; to
+  send none, leave them out with [`errors.ignore`](#leaving-out-exceptions).
 
 In Chrome and Edge the SDK doesn't wrap your callbacks to report errors hidden as `"Script error."`
 (see [below](#errors-hidden-as-script-error)): Long Animation Frames credit the function the browser

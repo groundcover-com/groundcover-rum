@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolvePrivacy } from "@groundcover/rum-core/privacy/config";
-import { creditedScript, hangAttributes, hangGroup, routeOf, safeScriptText, type HangReport } from "./hang-event";
+import { creditedScript, hangAttributes, routeOf, safeScriptText, type HangReport } from "./hang-event";
 
 const MASKED = resolvePrivacy({});
 const ALLOW = resolvePrivacy({ privacy: { level: "allow" } } as never);
@@ -247,15 +247,6 @@ describe("hangAttributes", () => {
     );
     // What tells them apart is in the metadata.
     expect(hangs.map((hang) => hang.error_metadata!.cause)).toEqual(["script", "script", "slow-frame", "rendering", "timer"]);
-  });
-
-  it("tells the limiter which hangs are the same one again: the cause on the route, with the script or the duration", () => {
-    const context = { route: "/feed", privacy: MASKED };
-    expect(hangGroup(frameReport(), context)).toBe("event-listener:/feed:applyFilters");
-    expect(hangGroup(frameReport({ blockedMs: 5_000 }), context)).toBe("event-listener:/feed:applyFilters");
-    expect(hangGroup(frameReport({ kind: "slow-frame" }), context)).toBe("slow-frame:/feed:3s");
-    expect(hangGroup(frameReport({ scripts: [], heaviest: undefined }), context)).toBe("rendering:/feed:3s");
-    expect(hangGroup({ detector: "timer-gap", kind: "blocked", startedAtMs: 0, blockedMs: 2_400 }, context)).toBe("timer:/feed:2s");
   });
 
   it("shapes a timer-probe hang with no frames, grouped by route and duration", () => {
