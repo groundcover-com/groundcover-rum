@@ -16,6 +16,7 @@ const frameReport = (overrides: Partial<HangReport> = {}): HangReport => {
   };
   return {
     detector: "long-animation-frame",
+    kind: "blocked",
     startedAtMs: 1_764_671_234_123.4,
     blockedMs: 3_140.2,
     frameDurationMs: 3_140.2,
@@ -198,6 +199,20 @@ describe("hangAttributes", () => {
     expect(attributes.error_stacktrace).toEqual([]);
   });
 
+  it("shapes a frame that was slow to be drawn as its own kind, with no script to blame", () => {
+    const attributes = hangAttributes(
+      frameReport({ kind: "slow-frame", blockedMs: 2_814, frameDurationMs: 2_814, blockingDurationMs: 0, renderMs: 4 }),
+      { route: "/tenants/join", privacy: MASKED, position: null }
+    );
+    expect(attributes).toMatchObject({
+      error_type: "AppHang",
+      error_message: "Frame took 2814ms to draw",
+      error_fingerprint: "AppHang:slow-frame:/tenants/join:2s",
+      error_stacktrace: [],
+      error_metadata: { kind: "slow-frame", hang_duration_ms: 2_814, frame_duration_ms: 2_814, blocking_duration_ms: 0, position: "none" },
+    });
+  });
+
   it("groups a frame with no script by its duration: style, layout or paint took the time", () => {
     const attributes = hangAttributes(frameReport({ scripts: [], heaviest: undefined }), {
       route: "/feed",
@@ -210,14 +225,15 @@ describe("hangAttributes", () => {
 
   it("shapes a timer-probe hang with no frames, grouped by route and duration", () => {
     const attributes = hangAttributes(
-      { detector: "timer-gap", startedAtMs: 1_000, blockedMs: 2_400, precisionMs: 1_000 },
+      { detector: "timer-gap", kind: "blocked", startedAtMs: 1_000, blockedMs: 2_400, precisionMs: 1_000 },
       { route: "/feed", privacy: MASKED, position: null }
     );
     expect(attributes).toMatchObject({
       error_type: "AppHang",
       error_fingerprint: "AppHang:timer:/feed:2s",
       error_stacktrace: [],
-      error_metadata: { detector: "timer-gap", precision_ms: 1_000, hang_duration_ms: 2_400 },
+      error_message: "Main thread blocked for 2400ms",
+      error_metadata: { detector: "timer-gap", kind: "blocked", precision_ms: 1_000, hang_duration_ms: 2_400 },
     });
     expect(attributes.error_metadata).not.toHaveProperty("scripts");
   });

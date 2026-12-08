@@ -2,7 +2,7 @@ import { BaseListener } from "@groundcover/rum-core/events/listeners/base-listen
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import { msToNs } from "@groundcover/rum-core/common/global";
 import { isIgnoredError } from "@groundcover/rum-core/events/errors/ignore-errors";
-import { APP_HANG, hangMessage } from "@groundcover/rum-core/events/errors/hang";
+import { APP_HANG } from "@groundcover/rum-core/events/errors/hang";
 import type { EnrichedEvent } from "@groundcover/rum-core/events/types";
 import type { SDKOptions } from "../../config/types";
 import { resolveHangThresholdMs } from "../hangs/hang-threshold";
@@ -15,7 +15,7 @@ import {
   type LoafEntry,
 } from "../hangs/long-animation-frames";
 import { POSITION_WAIT_MS, positionFromEntry, ScriptPositions, type ScriptPosition } from "../hangs/script-positions";
-import { creditedScript, hangAttributes, routeOf, type HangReport } from "../hangs/hang-event";
+import { creditedScript, hangAttributes, messageOf, routeOf, type HangReport } from "../hangs/hang-event";
 import { epochMs } from "@/common/clock";
 import { DialogPauses } from "../hangs/dialog-pauses";
 import { PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer-gap-probe";
@@ -28,9 +28,11 @@ import { PROBE_PRECISION_MS, TimerGapProbe, type TimerGap } from "../hangs/timer
 export const MAX_HANG_MS = 120_000;
 
 // Main-thread hangs, sent as `AppHang` exceptions. Where the browser has Long
-// Animation Frames (Chrome, Edge), each frame whose code kept the thread
-// busy (not merely undrawn) for at least `options.hangThresholdMs` is one hang, credited to the
-// script that ran longest in it when that script ran for most of it. Elsewhere (Safari, Firefox) a 1-second timer
+// Animation Frames (Chrome, Edge), each frame that lasted at least
+// `options.hangThresholdMs` is one hang: `blocked` when the thread was busy
+// that long, credited to the script that ran longest when that script ran for
+// most of it, and `slow-frame` when the frame was only that late to be drawn.
+// Elsewhere (Safari, Firefox) a 1-second timer
 // probe measures how late it runs instead: the same event, with no script.
 //
 // The probe rests while nobody is there (`rest()`, after the session's idle
@@ -97,14 +99,17 @@ export class HangsListener extends BaseListener {
       // count it, but not every Chrome build does, so the SDK's own record of
       // open dialogs counts too.
       const paused = Math.max(pausedMs(entry), this.dialogs.overlapMs(entry.startTime, entry.startTime + entry.duration));
-      // A frame that long is the machine asleep, however little of it was busy.
-      if (entry.duration - paused > MAX_HANG_MS) return;
-      const blocked = busyMs(entry) - paused;
-      if (!isHang(blocked, this.threshold)) return;
+      const frame = entry.duration - paused;
+      if (!isHang(frame, this.threshold)) return;
+      // The frame was that long: was the thread busy for it, or only late to
+      // draw? Both froze the page for the user, and they're told apart.
+      const busy = busyMs(entry) - paused;
+      const blocked = busy >= this.threshold;
       this.report({
         detector: "long-animation-frame",
+        kind: blocked ? "blocked" : "slow-frame",
         startedAtMs: epochMs(entry.startTime),
-        blockedMs: blocked,
+        blockedMs: blocked ? busy : frame,
         frameDurationMs: entry.duration,
         pausedMs: paused,
         blockingDurationMs: entry.blockingDuration,
@@ -127,6 +132,8 @@ export class HangsListener extends BaseListener {
       if (!isHang(blocked, Math.max(this.threshold, PROBE_PRECISION_MS))) return;
       this.report({
         detector: "timer-gap",
+        // A late timer is a busy thread: the probe sees no frames.
+        kind: "blocked",
         startedAtMs: epochMs(gap.dueAtMs),
         blockedMs: blocked,
         precisionMs: PROBE_PRECISION_MS,
@@ -137,7 +144,7 @@ export class HangsListener extends BaseListener {
   };
 
   private report(report: HangReport): void {
-    const message = hangMessage(report.blockedMs);
+    const message = messageOf(report.kind, report.blockedMs);
     if (isIgnoredError({ type: APP_HANG, message }, this.config.getConfig()?.options?.errors?.ignore)) {
       this.logger.log("[hangs-listener] left out by options.errors.ignore");
       return;

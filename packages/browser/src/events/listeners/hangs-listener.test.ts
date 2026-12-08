@@ -144,15 +144,37 @@ describe("HangsListener (Long Animation Frames)", () => {
     expect(hangs()).toHaveLength(0);
   });
 
-  it("doesn't send a frame that took long to be drawn while the thread was idle", async () => {
+  it("sends a frame that took long to be drawn while the thread was idle as a slow frame, not a blocked thread", async () => {
     start();
     deliver!([
       // A page waiting for its stylesheets, and one undrawn around a little work.
       frame({ duration: 2_814, blockingDuration: 0, scripts: [] }),
       frame({ duration: 10_468, blockingDuration: 347, scripts: [script({ duration: 211 })] }),
     ]);
+    // Synchronously: no script is credited, so none is read.
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(hangs().map((hang) => hang.attributes)).toMatchObject([
+      {
+        error_message: "Frame took 2814ms to draw",
+        error_fingerprint: "AppHang:slow-frame:/orders/#:2s",
+        "error_metadata.kind": "slow-frame",
+        "error_metadata.hang_duration_ms": 2_814,
+      },
+      {
+        error_message: "Frame took 10468ms to draw",
+        error_fingerprint: "AppHang:slow-frame:/orders/#:10s",
+        "error_metadata.kind": "slow-frame",
+        "error_metadata.blocking_duration_ms": 347,
+      },
+    ]);
+    expect(hangs().map(frameOf)).toEqual([undefined, undefined]);
+  });
+
+  it("leaves out a slow frame options.errors.ignore matches by its own message", async () => {
+    start({ errors: { ignore: [/^Frame took \d+ms to draw$/] } });
+    deliver!([frame({ duration: 2_814, blockingDuration: 0, scripts: [] }), frame()]);
     await settle();
-    expect(hangs()).toHaveLength(0);
+    expect(hangs().map((hang) => hang.attributes?.error_message)).toEqual(["Main thread blocked for 3100ms"]);
   });
 
   it("sends how long the thread was busy, with the frame's whole duration and its rendering beside it", async () => {
@@ -161,6 +183,7 @@ describe("HangsListener (Long Animation Frames)", () => {
     await settle();
     expect(hangs()[0]!.attributes).toMatchObject({
       error_message: "Main thread blocked for 3100ms",
+      "error_metadata.kind": "blocked",
       "error_metadata.hang_duration_ms": 3_100,
       "error_metadata.frame_duration_ms": 4_000,
       "error_metadata.blocking_duration_ms": 3_050,

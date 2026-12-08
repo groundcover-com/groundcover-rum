@@ -705,6 +705,7 @@ describe("wire-format golden contract", () => {
       error_fingerprint: "AppHang:event-listener:/feed/#:render",
       error_handled: false,
       "error_metadata.detector": "long-animation-frame",
+      "error_metadata.kind": "blocked",
       "error_metadata.hang_duration_ms": 3_100,
       "error_metadata.hang_started_at": Math.round(startedAt),
       "error_metadata.recovered": true,
