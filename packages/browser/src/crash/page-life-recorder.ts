@@ -2,7 +2,7 @@ import type { SessionAttributes } from "@groundcover/rum-core/events/types";
 import { handleError } from "@groundcover/rum-core/common/error-handler";
 import type { LocationAttributes } from "../config/types";
 import { envelopeForSnapshot, type PageSnapshot, type PageSnapshotStore } from "./page-snapshot-store";
-import { pageLockName, webLocks, whenActivated } from "./page-liveness";
+import { markTabPage, pageLockName, webLocks, whenActivated } from "./page-liveness";
 
 /** The user's input and back/forward navigations update the snapshot at most this often. */
 export const SNAPSHOT_INTERVAL_MS = 5_000;
@@ -35,7 +35,8 @@ type State = "waiting" | "recording" | "left" | "stopped";
 // Written when the page is shown, when its visibility changes, and after the
 // user's input (a pointer, a key, back or forward) or a route change, no more
 // than once per 5 s, never inside the interaction's own task. It holds no events: what the user
-// did before a crash is in the session's own events. Deleted, and the lock let go, when the page is left:
+// did before a crash is in the session's own events. It also notes its id as
+// the tab's page (see page-liveness.ts). Deleted, and the lock let go, when the page is left:
 // on `beforeunload` as well as `pagehide`, since Firefox decides whether a page
 // can go in the back/forward cache before `pagehide` runs, and a page holding a
 // lock can't. A page restored from that cache takes its lock again and writes a
@@ -50,6 +51,7 @@ export class PageLifeRecorder {
   private lock: Promise<(() => void) | null> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private lastWriteAt = Number.NEGATIVE_INFINITY;
+  private startedAt = 0;
   private cancelActivation: (() => void) | null = null;
 
   constructor(deps: PageLifeRecorderDeps) {
@@ -69,6 +71,8 @@ export class PageLifeRecorder {
     // A prerendered page isn't shown yet: nobody can see it die.
     this.cancelActivation = whenActivated(() => {
       this.state = "recording";
+      this.startedAt = Date.now();
+      markTabPage(this.deps.appId, this.deps.pageId);
       this.writeNow();
     });
   }
@@ -123,6 +127,7 @@ export class PageLifeRecorder {
       pageId: this.deps.pageId,
       session: envelopeForSnapshot(this.deps.envelope()),
       view: this.deps.view(),
+      startedAt: this.startedAt,
       lastSeenAt: Date.now(),
       visible: document.visibilityState !== "hidden",
     };
@@ -193,6 +198,8 @@ export class PageLifeRecorder {
   private onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted || this.state !== "left") return;
     this.state = "recording";
+    // The page that was here in between noted itself as the tab's.
+    markTabPage(this.deps.appId, this.deps.pageId);
     this.writeNow();
   };
 

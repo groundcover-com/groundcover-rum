@@ -23,10 +23,14 @@ export interface PageSnapshot {
   session: SessionAttributes;
   /** The page's view, as its events carry it. */
   view?: LocationAttributes;
+  /** When the page began recording, ms since the epoch. */
+  startedAt?: number;
   /** When the page was last recorded, ms since the epoch. */
   lastSeenAt: number;
   /** Whether the page was visible when last recorded. */
   visible: boolean;
+  /** Set by the page that proved the crash, so a later load can send it again. */
+  proof?: "same-tab" | "sibling";
 }
 
 /** The envelope with only what identifies the user: their id. */

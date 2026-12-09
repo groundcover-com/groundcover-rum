@@ -7,7 +7,9 @@ import { crashHelpers, DIE_HOOK, SETTLE_MS, WITHOUT_CRASHES } from "./page-crash
  * Each live page keeps a snapshot in localStorage and holds a Web Lock named
  * after its page id. A page that leaves deletes its snapshot and lets the lock
  * go; a page that dies leaves the snapshot, and the browser lets the lock go.
- * The next load of the app reports each snapshot whose lock it can take.
+ * The next load of the app reports a snapshot whose lock nobody holds when it
+ * can show the browser kept running: it loaded in the dead page's tab (not from
+ * the tab's history), or a sibling page that was open at the time still is.
  *
  * Harness notes:
  * - "Dies" is simulated where a real death can't be: the spec stops the SDK's
@@ -21,7 +23,7 @@ import { crashHelpers, DIE_HOOK, SETTLE_MS, WITHOUT_CRASHES } from "./page-crash
  * - The crash goes in a batch of its own, under the dead page's envelope.
  */
 let collector: Collector;
-const { open, snapshots, ownSnapshot, sessionId, die, seed, crashes, waitForCrashes, sendSentinel, expectNoCrash, newTab } =
+const { open, snapshots, ownSnapshot, sessionId, die, seed, crashes, waitForCrashes, sendSentinel, expectNoCrash, newTab, sibling } =
   crashHelpers(() => collector);
 
 test.beforeEach(async ({ context }) => {
@@ -57,6 +59,7 @@ test.describe("RUM SDK | Page crashes", () => {
       error_fingerprint: "PageCrash",
       "error_metadata.fatal": true,
       "error_metadata.detector": "next-load",
+      "error_metadata.proof": "same-tab",
       "error_metadata.crash_report_id": dead.pageId,
       location: { path: "/" },
     });
@@ -68,22 +71,24 @@ test.describe("RUM SDK | Page crashes", () => {
 
   test("a renderer crash is reported on the next visit, under the dead page's session", async ({ page, context, browserName }) => {
     test.skip(browserName !== "chromium", "only Chromium has a URL that crashes the renderer");
+    const notSibling = await sibling(context);
     await open(page);
-    const dead = await ownSnapshot(page);
+    const dead = await ownSnapshot(page, notSibling);
     const deadSession = await sessionId(page);
 
     await page.goto("chrome://crash").catch(() => {});
 
     const next = await newTab(context);
     const [{ event, batch }] = await waitForCrashes();
-    expect(event.attributes!["error_metadata.crash_report_id"]).toBe(dead.pageId);
+    expect(event.attributes).toMatchObject({ "error_metadata.crash_report_id": dead.pageId, "error_metadata.proof": "sibling" });
     expect(batch.sessionAttributes?.session_id).toBe(deadSession);
     expect(batch.sessionAttributes?.session_id).not.toBe(await sessionId(next));
   });
 
   test("a frozen page that's closed is reported in a new tab, under its own session", async ({ page, context, browserName }) => {
+    const notSibling = await sibling(context);
     await open(page);
-    const dead = await ownSnapshot(page);
+    const dead = await ownSnapshot(page, notSibling);
     const deadSession = await sessionId(page);
 
     if (browserName === "chromium") {
@@ -109,6 +114,28 @@ test.describe("RUM SDK | Page crashes", () => {
     expect(event.attributes!["error_metadata.crash_report_id"]).toBe(dead.pageId);
     expect(batch.sessionAttributes?.session_id).toBe(deadSession);
     expect(batch.sessionAttributes?.session_id).not.toBe(await sessionId(next));
+  });
+
+  test("a dead page found from a new tab, with no other page open, isn't reported: the browser may have quit", async ({ page, context }) => {
+    await open(page);
+    const dead = await ownSnapshot(page);
+    await die(page);
+
+    const next = await newTab(context);
+    await expectNoCrash(next);
+    // Kept, for the dead page's own tab to settle.
+    expect((await snapshots(next)).map((snapshot) => snapshot.pageId)).toContain(dead.pageId);
+  });
+
+  test("a dead page whose tab loads it again from its history, as a restored session does, isn't reported", async ({ page }) => {
+    await open(page);
+    const dead = await ownSnapshot(page);
+    await die(page);
+
+    await page.goBack();
+    await expect(page.getByText("groundcover SDK Playground")).toBeVisible();
+    await expectNoCrash(page);
+    expect((await snapshots(page)).map((snapshot) => snapshot.pageId)).not.toContain(dead.pageId);
   });
 
   test("leaving a page normally is never a crash", async ({ page }) => {
@@ -178,8 +205,9 @@ test.describe("RUM SDK | Page crashes", () => {
   });
 
   test("two tabs opened together send one PageCrash", async ({ page, context }) => {
+    const notSibling = await sibling(context);
     await open(page);
-    const dead = await ownSnapshot(page);
+    const dead = await ownSnapshot(page, notSibling);
     await die(page);
 
     const [first, second] = await Promise.all([context.newPage(), context.newPage()]);
@@ -222,8 +250,9 @@ test.describe("RUM SDK | Page crashes", () => {
   });
 
   test("a crash is reported when the new session isn't sampled", async ({ page, context }) => {
+    const notSibling = await sibling(context);
     await open(page);
-    const dead = await ownSnapshot(page);
+    const dead = await ownSnapshot(page, notSibling);
     await die(page);
 
     // A new tab: a new session, which this rate all but never samples.

@@ -112,5 +112,13 @@ export function crashHelpers(current: () => Collector) {
     return page;
   }
 
-  return { open, snapshots, ownSnapshot, sessionId, die, seed, crashes, waitForCrashes, sendSentinel, expectNoCrash, newTab };
+  // A page of the app that stays open through the test: what shows the browser
+  // kept running. Returns how to tell another page's snapshot from its own.
+  async function sibling(context: BrowserContext): Promise<(snapshot: Snapshot) => boolean> {
+    const page = await newTab(context);
+    const { pageId } = await ownSnapshot(page);
+    return (snapshot) => snapshot.pageId !== pageId;
+  }
+
+  return { open, snapshots, ownSnapshot, sessionId, die, seed, crashes, waitForCrashes, sendSentinel, expectNoCrash, newTab, sibling };
 }

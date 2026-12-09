@@ -40,7 +40,16 @@ describe("CrashReporter", () => {
     return { ok: status >= 200 && status < 300, status } as Response;
   });
 
-  const reporter = (options: Record<string, unknown> = {}, apiKey = "key") => {
+  // By default this page loads in p1's tab, by a reload: p1 crashed.
+  const SAME_TAB = { previousPageId: "p1", navigationType: "reload" };
+
+  // Another page of the app, still running.
+  const sibling = (startedAt: number) => {
+    store.write(dead("live", { startedAt, lastSeenAt: NOW - 1_000 }));
+    locks.holdElsewhere(pageLockName(APP, "live"));
+  };
+
+  const reporter = (options: Record<string, unknown> = {}, apiKey = "key", tab: Record<string, unknown> = SAME_TAB) => {
     const config = new ConfigManager();
     config.initialize({
       appId: APP,
@@ -49,7 +58,7 @@ describe("CrashReporter", () => {
       cluster: "c",
       options: { enabledEvents: ["crashes"], ...options },
     } as never);
-    return new CrashReporter({ appId: APP, config, idGenerator: new RandomIdGenerator(), store, sendBatch });
+    return new CrashReporter({ appId: APP, config, idGenerator: new RandomIdGenerator(), store, sendBatch, ...tab });
   };
 
   const run = async (crashReporter = reporter()) => {
@@ -98,11 +107,63 @@ describe("CrashReporter", () => {
         location: VIEW,
         "error_metadata.fatal": true,
         "error_metadata.detector": "next-load",
+        "error_metadata.proof": "same-tab",
         "error_metadata.crash_report_id": "p1",
       },
     });
     expect(store.read("p1")).toBeNull();
     expect(locks.isHeld(pageLockName(APP, "p1"))).toBe(false);
+  });
+
+  it("sends a page that stopped while a sibling page kept running, from any tab", async () => {
+    store.write(dead("p1"));
+    sibling(NOW - 60_000);
+    await run(reporter({}, "key", { previousPageId: null, navigationType: "navigate" }));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body.events[0]!.attributes).toMatchObject({
+      "error_metadata.proof": "sibling",
+      "error_metadata.crash_report_id": "p1",
+    });
+    expect(store.read("p1")).toBeNull();
+    expect(store.read("live")).not.toBeNull();
+  });
+
+  it("sends nothing from another tab when no sibling was running: the browser may have quit", async () => {
+    store.write(dead("p1"));
+    await run(reporter({}, "key", { previousPageId: null, navigationType: "navigate" }));
+    expect(sent).toHaveLength(0);
+    // Left for p1's own tab to settle.
+    expect(store.read("p1")).not.toBeNull();
+  });
+
+  it("doesn't count a sibling that started after the page was last seen", async () => {
+    store.write(dead("p1"));
+    sibling(NOW - 5_000);
+    await run(reporter({}, "key", { previousPageId: null, navigationType: "navigate" }));
+    expect(sent).toHaveLength(0);
+    expect(store.read("p1")).not.toBeNull();
+  });
+
+  it("deletes, without sending, a page whose tab the browser restored", async () => {
+    store.write(dead("p1"));
+    await run(reporter({}, "key", { previousPageId: "p1", navigationType: "back_forward" }));
+    expect(sent).toHaveLength(0);
+    expect(store.read("p1")).toBeNull();
+  });
+
+  it("sends a page Safari reloaded after its crash, which arrives as back_forward, when a sibling kept running", async () => {
+    store.write(dead("p1"));
+    sibling(NOW - 60_000);
+    await run(reporter({}, "key", { previousPageId: "p1", navigationType: "back_forward" }));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body.events[0]!.attributes).toMatchObject({ "error_metadata.proof": "sibling" });
+  });
+
+  it("deletes, without sending, a page in this tab when how the page was reached is unknown", async () => {
+    store.write(dead("p1"));
+    await run(reporter({}, "key", { previousPageId: "p1" }));
+    expect(sent).toHaveLength(0);
+    expect(store.read("p1")).toBeNull();
   });
 
   it("leaves a page that still holds its lock, however old: another tab, or a hung page", async () => {
@@ -145,10 +206,14 @@ describe("CrashReporter", () => {
     expect(sent).toHaveLength(1);
     expect(store.read("p1")).not.toBeNull();
 
+    // The next load is this tab's new page reloaded, or another tab: neither holds the proof.
     status = 200;
-    await run();
+    await run(reporter({}, "key", { previousPageId: "p9", navigationType: "navigate" }));
     expect(sent).toHaveLength(2);
-    expect(sent[1]!.body.events[0]!.attributes["error_metadata.crash_report_id"]).toBe("p1");
+    expect(sent[1]!.body.events[0]!.attributes).toMatchObject({
+      "error_metadata.crash_report_id": "p1",
+      "error_metadata.proof": "same-tab",
+    });
     expect(store.read("p1")).toBeNull();
   });
 
@@ -164,10 +229,11 @@ describe("CrashReporter", () => {
   it("reports the other dead pages while one page's send never settles", async () => {
     store.write(dead("p1"));
     store.write(dead("p2"));
+    sibling(NOW - 60_000);
     sendBatch.mockImplementationOnce(() => new Promise<Response>(() => {}));
     void reporter().run();
     await vi.waitFor(() => expect(sendBatch).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(store.pageIds()).toHaveLength(1));
+    await vi.waitFor(() => expect(store.pageIds()).toHaveLength(2));
   });
 
   it("sends a crash once when two pages load at the same moment", async () => {

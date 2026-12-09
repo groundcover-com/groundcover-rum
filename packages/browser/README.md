@@ -500,7 +500,7 @@ groundcover.stopReplayRecording();
 
 From `2.5.0`. The SDK sends two kinds of `exception` without any code from you: `AppHang`, when
 the main thread was blocked long enough that the page stopped responding, and `PageCrash`, when a
-page died while the user was looking at it. These are the error types the React Native SDK sends,
+page crashed while the user was looking at it. These are the error types the React Native SDK sends,
 so they land in the same views. Both are on by default; if you pass an
 explicit `enabledEvents` list, add `"hangs"` and `"crashes"` to it. `options.errors.ignore`,
 `beforeSend` and `enrichEvent` apply to both.
@@ -571,10 +571,19 @@ the page that reads them. The cost: there, an error thrown inside a third-party 
 A page that dies can't report itself: its process crashed or ran out of memory, or the user closed
 a tab that had stopped responding. So, while it's open, each page keeps a small record of itself in
 `localStorage` and holds a [Web Lock](https://developer.mozilla.org/docs/Web/API/Web_Locks_API)
-named after it, and deletes the record when it leaves. The next page of the same app to load, in
-that tab or another, finds a record whose lock nobody holds and sends it as a `PageCrash`
-(`error_metadata.fatal: true`), under the dead page's session and view, timed at the last moment
-that page was seen.
+named after it, and deletes the record when it leaves. The next page of the same app to load
+finds a record whose lock nobody holds: a page that stopped without leaving.
+
+That alone isn't a crash, because a browser that quit, was killed or lost power leaves the same
+record. So the SDK sends a `PageCrash` (`error_metadata.fatal: true`, under the dead page's
+session and view, timed at the last moment that page was seen) only when it can show that the
+browser kept running after the page stopped. `error_metadata.proof` says how:
+
+- **`same-tab`:** the new page loaded in the dead page's own tab, and not from the tab's history.
+  Each page notes its id in the tab's `sessionStorage`, which lasts as long as the tab, so finding
+  the dead page's id there means the tab outlived its page: the user reloaded a crashed tab.
+- **`sibling`:** another page of the app that was already open when the dead page was last seen is
+  still open. The browser never stopped, so the page stopped alone.
 
 - **What it says:** `error_metadata.crash_report_id` is the dead page's id, and the event's
   timestamp the last time the page recorded itself: when it was shown or hidden, and after the
@@ -584,7 +593,14 @@ that page was seen.
   such as a background tab the browser discarded; a page restored from the back/forward cache; and a
   page that's still open or hung, which still holds its lock (its hang arrives as an `AppHang` if it
   recovers).
-- **Sent once:** the lock decides which page sends a record, even when several load at the same
+- **Not reported:** a page that stopped with nothing to show the browser kept running. That is
+  every page that was open when the browser quit or was killed, or the computer shut down, and
+  also a real crash when the crashed tab was the only page of the app and the user closed it and
+  came back in a new tab. A browser that brings back the tabs of its last session loads them from
+  each tab's history, which is why a page reached that way (`back_forward`) proves nothing.
+- **Safari:** it reloads a crashed tab itself, also from the tab's history, so a reloaded tab can't
+  be told from a restored one. In Safari a crash is reported only with a `sibling`.
+- **Sent once:** a second lock decides which page sends a record, even when several load at the same
   moment. A record the collector refuses is kept and sent again, with the same
   `crash_report_id`, by a later load.
 - **Sampling:** a page reports a dead page even when its own session isn't sampled, because the dead
@@ -594,18 +610,17 @@ that page was seen.
 - **Limits:** a crash is found only when the user loads the app again in that browser. A hung page
   that's closed is not always a crash: Firefox stops its script and then lets it leave normally, and
   Safari can keep a closed page's script, and its lock, running for a while, so its crash is found
-  only by a load after that. A page that was visible when the whole browser stopped without closing
-  its pages (the computer shut down or lost power, or the browser was force-quit or killed) is also
-  sent as a `PageCrash`, since to the next load it looks the same as a page that died; Windows
-  shutting down with the browser open is the most common case.
+  only by a load after that. The two proofs were checked in Chrome and Safari on macOS, not yet in
+  Firefox or Edge.
 
 #### What's stored in the browser
 
 Each page's record is under `gc_rum_page:<appId>:<pageId>` in `localStorage`. It holds the
 session's attributes (with the user's `id` only, no other user fields), the current view (path,
-URL and title, as events send them) and when the page was last seen, and no events. It's
-deleted when the page leaves or is reported, or unsent once its page is gone and 7 days have
-passed.
+URL and title, as events send them) and when the page started and was last seen, and no events.
+It's deleted when the page leaves or is reported, when its tab is restored, or unsent once its
+page is gone and 7 days have passed. Each tab also keeps the id of its current page under
+`gc_rum_tab_page:<appId>` in `sessionStorage`.
 
 ### Slow interactions (INP)
 

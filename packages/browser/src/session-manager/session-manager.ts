@@ -30,7 +30,7 @@ import { createWebBatchSender } from "@/platform/batch-sender";
 import { PageSnapshotStore } from "../crash/page-snapshot-store";
 import { PageLifeRecorder } from "../crash/page-life-recorder";
 import { CrashReporter } from "../crash/crash-reporter";
-import { canTrackPageLife } from "../crash/page-liveness";
+import { canTrackPageLife, navigationType, tabPageId } from "../crash/page-liveness";
 
 // Event types that never trigger an immediate size-based flush on the
 // browser — interactions/navigations ride along with the next flushing event.
@@ -161,6 +161,8 @@ export class SessionManager {
       appId && isEventEnabled(config.options?.enabledEvents, "crashes") && canTrackPageLife()
         ? new PageSnapshotStore(appId)
         : null;
+    // Read before this page's recorder notes its own id there.
+    const previousPageId = crashStore ? tabPageId(appId) : null;
     const startCrashReporter = () => {
       if (!crashStore) return;
       this.crashReporter = new CrashReporter({
@@ -168,6 +170,8 @@ export class SessionManager {
         config: configManager,
         idGenerator: this.idGenerator,
         store: crashStore,
+        previousPageId,
+        navigationType: navigationType(),
       });
       this.crashReporter.start();
     };

@@ -40,6 +40,7 @@ describe("PageLifeRecorder", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(1_700_000_000_000);
     localStorage.clear();
+    sessionStorage.clear();
     locks = new FakeLockManager();
     uninstall = installFakeLocks(locks);
     store = new PageSnapshotStore(APP);
@@ -65,9 +66,24 @@ describe("PageLifeRecorder", () => {
       pageId: PAGE,
       session: { session_id: "session-a", session_start_time: 1, user: { id: "u-1" } },
       view: VIEW,
+      startedAt: 1_700_000_000_000,
       lastSeenAt: 1_700_000_000_000,
       visible: true,
     });
+  });
+
+  it("notes its id as the tab's page, and again when restored from the back/forward cache", async () => {
+    start();
+    await settleLocks();
+    expect(sessionStorage.getItem(`gc_rum_tab_page:${APP}`)).toBe(PAGE);
+
+    window.dispatchEvent(new Event("pagehide"));
+    // The page that was here in between.
+    sessionStorage.setItem(`gc_rum_tab_page:${APP}`, "page-2");
+    const restored = new Event("pageshow") as PageTransitionEvent;
+    Object.defineProperty(restored, "persisted", { value: true });
+    window.dispatchEvent(restored);
+    expect(sessionStorage.getItem(`gc_rum_tab_page:${APP}`)).toBe(PAGE);
   });
 
   it("records again after the user's input, no more than once per 5 s", async () => {

@@ -5,16 +5,58 @@ import { webStorage } from "../platform/web-platform";
 //
 // Liveness comes from Web Locks. Each live page holds an exclusive lock named
 // after its page id, and the browser releases it when the page goes: closed,
-// crashed or killed. A hung page still holds it. So a later page that can take
-// a page's lock knows that page isn't running, and while it holds the lock the
-// page can't come back to take it either.
+// crashed or killed. A hung page still holds it. Only the page itself ever
+// asks for that lock, so a held one always means a running page: the reporter
+// reads which are held and never takes one.
 //
 // The one rule both sides keep: a page's snapshot exists only while the page
 // holds its lock. The recorder takes the lock before it writes a snapshot, and
-// deletes the snapshot before it lets the lock go. A snapshot whose lock the
-// reporter can take therefore belongs to a page that died without leaving.
+// deletes the snapshot before it lets the lock go. A snapshot whose lock
+// nobody holds therefore belongs to a page that stopped without leaving.
+//
+// That alone doesn't make it a crash: a browser that quit, was killed or lost
+// power leaves the same thing behind. Two more facts tell the reporter the
+// browser kept running, and only then is the page reported:
+//
+// - The tab: each page notes its id in the tab's sessionStorage, which lives as
+//   long as the tab. A page that finds a dead page's id there is loading in
+//   that page's tab.
+// - A sibling: a page of the app that was already recording when the dead page
+//   was last seen, and still holds its lock.
 
 export const pageLockName = (appId: string, pageId: string): string => `gc_rum_page:${appId}:${pageId}`;
+
+/** Held by the one page sending a dead page's crash, so it's sent once. */
+export const reportLockName = (appId: string, pageId: string): string => `gc_rum_page_report:${appId}:${pageId}`;
+
+const tabKey = (appId: string): string => `gc_rum_tab_page:${appId}`;
+
+/** The page of this app the tab held last; null when there's none, or it can't be read. */
+export function tabPageId(appId: string): string | null {
+  try {
+    return webStorage("sessionStorage")?.getItem(tabKey(appId)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function markTabPage(appId: string, pageId: string): void {
+  try {
+    webStorage("sessionStorage")?.setItem(tabKey(appId), pageId);
+  } catch {
+    // Full or blocked: this page's crash is then proven by a sibling only.
+  }
+}
+
+/** How this page was reached, as Navigation Timing names it. */
+export function navigationType(): string | undefined {
+  try {
+    const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+    return entry?.type;
+  } catch {
+    return undefined;
+  }
+}
 
 export function webLocks(): LockManager | null {
   try {
