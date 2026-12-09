@@ -6,7 +6,7 @@ import type { EventType } from "./utils";
 /**
  * A collector stub for specs that need to know what ARRIVED, not just what the
  * page sent: sends made while a page is torn down, and sends made on the next
- * page load for a page that died.
+ * page load for a page that crashed.
  *
  * It listens on 127.0.0.1 while the playground is served from localhost, so
  * it's another origin, and the SDK's `apikey` header makes the browser send a
@@ -28,8 +28,12 @@ export type Collector = {
   origin: string;
   /** Every request, in arrival order (`OPTIONS /`, `POST /`, `GET /widget.js`). */
   requests: string[];
-  /** Serve `source` as JavaScript at `path`, without CORS headers, as a third-party widget is. */
-  serveScript: (path: string, source: string) => void;
+  /**
+   * Serve `source` as JavaScript at `path`: without CORS headers, as a
+   * third-party widget is, or with them (`cors`), as a CDN serves an app's own
+   * scripts.
+   */
+  serveScript: (path: string, source: string, options?: { cors?: boolean }) => void;
   /** Every batch answered 2xx, in arrival order. */
   batches: ReceivedBatch[];
   /** Every batch answered 5xx by `failNext`, in arrival order. */
@@ -43,13 +47,15 @@ export async function startCollector(): Promise<Collector> {
   const batches: ReceivedBatch[] = [];
   const rejected: ReceivedBatch[] = [];
   const requests: string[] = [];
-  const scripts = new Map<string, string>();
+  const scripts = new Map<string, { source: string; cors: boolean }>();
   let failures = 0;
   const server: Server = createServer((request, response) => {
     requests.push(`${request.method} ${request.url}`);
     const script = request.method === "GET" ? scripts.get(request.url ?? "") : undefined;
     if (script !== undefined) {
-      response.writeHead(200, { "content-type": "text/javascript" }).end(script);
+      response
+        .writeHead(200, { "content-type": "text/javascript", ...(script.cors ? { "access-control-allow-origin": "*" } : {}) })
+        .end(script.source);
       return;
     }
     response.setHeader("Access-Control-Allow-Origin", "*");
@@ -84,8 +90,8 @@ export async function startCollector(): Promise<Collector> {
   return {
     origin: `http://127.0.0.1:${port}`,
     requests,
-    serveScript: (path, source) => {
-      scripts.set(path, source);
+    serveScript: (path, source, options = {}) => {
+      scripts.set(path, { source, cors: options.cors === true });
     },
     batches,
     rejected,

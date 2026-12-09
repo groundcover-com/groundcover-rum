@@ -125,8 +125,12 @@ describe("HangsListener (Long Animation Frames)", () => {
       attributes: {
         error_type: "AppHang",
         error_handled: false,
-        error_message: "Main thread blocked for 3100ms",
-        error_fingerprint: "AppHang:event-listener:/orders/#:applyFilters",
+        error_message: "Page stopped responding",
+        error_fingerprint: "AppHang",
+        "error_metadata.cause": "script",
+        "error_metadata.route": "/orders/#",
+        "error_metadata.script_invoker_type": "event-listener",
+        "error_metadata.script_function": "applyFilters",
         "error_metadata.position": "script-text",
         "error_metadata.detector": "long-animation-frame",
       },
@@ -142,6 +146,60 @@ describe("HangsListener (Long Animation Frames)", () => {
     deliver!([frame({ duration: 1_999, scripts: [script({ duration: 1_990 })] })]);
     await settle();
     expect(hangs()).toHaveLength(0);
+  });
+
+  it("sends a frame that took long to be drawn while the thread was idle as a slow frame, not a blocked thread", async () => {
+    start();
+    deliver!([
+      // A page waiting for its stylesheets, and one undrawn around a little work.
+      frame({ duration: 2_814, blockingDuration: 0, scripts: [] }),
+      frame({ duration: 10_468, blockingDuration: 347, scripts: [script({ duration: 211 })] }),
+    ]);
+    // Synchronously: no script is credited, so none is read.
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(hangs().map((hang) => hang.attributes)).toMatchObject([
+      {
+        error_message: "Page stopped responding",
+        error_fingerprint: "AppHang",
+        "error_metadata.cause": "slow-frame",
+        "error_metadata.route": "/orders/#",
+        "error_metadata.kind": "slow-frame",
+        "error_metadata.hang_duration_ms": 2_814,
+      },
+      {
+        error_message: "Page stopped responding",
+        error_fingerprint: "AppHang",
+        "error_metadata.cause": "slow-frame",
+        "error_metadata.route": "/orders/#",
+        "error_metadata.kind": "slow-frame",
+        "error_metadata.blocking_duration_ms": 347,
+      },
+    ]);
+    expect(hangs().map(frameOf)).toEqual([undefined, undefined]);
+  });
+
+  it("sends how long the thread was busy, with the frame's whole duration and its rendering beside it", async () => {
+    start();
+    deliver!([frame({ duration: 4_000, blockingDuration: 3_050, renderStart: 4_900 })]);
+    await settle();
+    expect(hangs()[0]!.attributes).toMatchObject({
+      error_message: "Page stopped responding",
+      "error_metadata.kind": "blocked",
+      "error_metadata.hang_duration_ms": 3_100,
+      "error_metadata.frame_duration_ms": 4_000,
+      "error_metadata.blocking_duration_ms": 3_050,
+      "error_metadata.render_duration_ms": 100,
+    });
+  });
+
+  it("doesn't read the script of a hang it isn't credited with", async () => {
+    start();
+    deliver!([frame({ renderStart: 1_100, scripts: [script({ duration: 40 })] })]);
+    // Synchronously: there's no position to wait for.
+    expect(hangs()).toHaveLength(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(frameOf(hangs()[0]!)).toBeUndefined();
+    expect(hangs()[0]!.attributes).toMatchObject({ error_fingerprint: "AppHang", "error_metadata.cause": "rendering", "error_metadata.route": "/orders/#" });
   });
 
   it("uses options.hangThresholdMs", async () => {
@@ -173,7 +231,7 @@ describe("HangsListener (Long Animation Frames)", () => {
     // The browser counted none of it: 500 ms of code.
     deliver!([frame({ duration: 3_500, scripts: [script({ duration: 3_400, pauseDuration: 0 })] })]);
     // It counted it too: not twice.
-    deliver!([frame({ duration: 5_500, scripts: [script({ duration: 5_400, pauseDuration: 3_000 })] })]);
+    deliver!([frame({ duration: 5_500, blockingDuration: 5_450, scripts: [script({ duration: 5_400, pauseDuration: 3_000 })] })]);
     await settle();
     expect(hangs()).toHaveLength(1);
     expect(hangs()[0]!.attributes).toMatchObject({
@@ -285,7 +343,11 @@ describe("HangsListener (Long Animation Frames)", () => {
     await settle();
 
     expect(hangs()[0]!.attributes).toMatchObject({
-      error_fingerprint: "AppHang:event-listener:/orders/#:applyFilters",
+      error_fingerprint: "AppHang",
+      "error_metadata.cause": "script",
+      "error_metadata.route": "/orders/#",
+      "error_metadata.script_invoker_type": "event-listener",
+      "error_metadata.script_function": "applyFilters",
       location: { path: "/orders/1234" },
     });
   });
@@ -382,8 +444,10 @@ describe("HangsListener (timer probe, where there are no Long Animation Frames)"
       attributes: {
         error_type: "AppHang",
         error_handled: false,
-        error_message: "Main thread blocked for 3000ms",
-        error_fingerprint: "AppHang:timer:/orders/#:3s",
+        error_message: "Page stopped responding",
+        error_fingerprint: "AppHang",
+        "error_metadata.cause": "timer",
+        "error_metadata.route": "/orders/#",
         "error_metadata.detector": "timer-gap",
         "error_metadata.precision_ms": 1_000,
         "error_metadata.hang_duration_ms": 3_000,

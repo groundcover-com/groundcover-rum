@@ -42,9 +42,15 @@ export interface LoafScript {
 export interface LoafEntry {
   startTime: number;
   duration: number;
+  /** The part of each of the frame's tasks past 50 ms, the frame's rendering counted with its longest task. */
   blockingDuration?: number;
+  /** When the frame started rendering, or 0 when it rendered nothing. */
+  renderStart?: number;
   scripts?: ReadonlyArray<LoafScript>;
 }
+
+// A task blocks from here on: the browser's own line for a long task.
+const LONG_TASK_MS = 50;
 
 const finiteNonNegative = (value: unknown): number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -52,6 +58,31 @@ const finiteNonNegative = (value: unknown): number =>
 /** Time the frame spent paused in a dialog or synchronous XHR, which isn't the app's code running. */
 export function pausedMs(entry: LoafEntry): number {
   return (entry.scripts ?? []).reduce((sum, script) => sum + finiteNonNegative(script.pauseDuration), 0);
+}
+
+/**
+ * How long the frame kept the main thread busy. Not the frame's duration: a
+ * frame lasts from its first task until it's drawn, and one the browser can't
+ * draw yet (a page still waiting for its stylesheets, a window nothing is
+ * drawn for) lasts for seconds with the thread idle. The browser's blocking
+ * time counts only the part of each task past 50 ms, so the 50 ms it leaves
+ * out of the first goes back in. A frame of several long tasks loses 50 ms for
+ * each, which the time its scripts ran makes up: they run one after another,
+ * never inside each other. Where the browser gives no blocking time, the
+ * frame's duration is all there is.
+ */
+export function busyMs(entry: LoafEntry): number {
+  const blocking = entry.blockingDuration;
+  if (typeof blocking !== "number" || !Number.isFinite(blocking) || blocking < 0) return entry.duration;
+  if (blocking === 0) return 0;
+  const scripts = (entry.scripts ?? []).reduce((sum, script) => sum + finiteNonNegative(script.duration), 0);
+  return Math.min(entry.duration, Math.max(blocking + LONG_TASK_MS, scripts));
+}
+
+/** How long the frame spent rendering: style, layout and paint, with the callbacks that run then. */
+export function renderMs(entry: LoafEntry): number {
+  const renderStart = finiteNonNegative(entry.renderStart);
+  return renderStart > 0 ? Math.max(0, entry.startTime + entry.duration - renderStart) : 0;
 }
 
 /** The script that ran longest in the frame, the first of equals. */

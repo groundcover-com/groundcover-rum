@@ -2,35 +2,67 @@ import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
 import type { EffectivePrivacy } from "@groundcover/rum-core/privacy/config";
 import type { ErrorEventAttributes } from "@groundcover/rum-core/events/types";
 import { truncate } from "@groundcover/rum-core/common/text";
-import { APP_HANG, bucketDuration, hangMessage } from "@groundcover/rum-core/events/errors/hang";
+import { APP_HANG } from "@groundcover/rum-core/events/errors/hang";
 import type { LoafScript } from "./long-animation-frames";
 import type { ScriptPosition } from "./script-positions";
 
 // A hang is sent as an `exception`, like the React Native SDK's: a frozen page
-// is an error the user lived through, so it lands in the same views and
-// groups by the same rules. `AppHang` is the error type on every platform, and
-// the message and duration buckets are the React Native SDK's too.
+// is an error the user lived through, so it lands in the same views.
+// `AppHang` is the error type on every platform.
+//
+// Every hang carries the same message and the same fingerprint, so a view that
+// lists exceptions by those shows the app's hangs as one, with its count and
+// the people it reached. A message with the duration in it (the React Native
+// SDK's) made each hang its own row. What tells hangs apart is in the
+// metadata: the kind, the cause, the route and the duration.
+
+/** The message of every hang. */
+export const HANG_MESSAGE = "Page stopped responding";
 
 // How many of a frame's scripts go in the metadata, longest first.
 const MAX_SCRIPTS = 5;
 const MAX_INVOKER_CHARS = 300;
 const MAX_ROUTE_CHARS = 200;
 const MAX_FUNCTION_CHARS = 200;
+// A script is credited with a hang when it ran for at least this much of it.
+// Under that, naming it would blame a handler that took 20 ms for seconds
+// spent elsewhere in the frame.
+const CREDIT_SHARE = 0.5;
+// Invoker types whose invoker is a fixed name (`TimerHandler:setTimeout`,
+// `Response.json.then`), not an element or a script's URL, so it can group.
+const NAMED_INVOKER_TYPES = new Set(["user-callback", "resolve-promise", "reject-promise"]);
 
 export type HangDetector = "long-animation-frame" | "timer-gap";
+
+/**
+ * What the user sat through. `blocked`: the main thread was busy, so the page
+ * neither drew nor answered input. `slow-frame`: a frame took that long to
+ * reach the screen while the thread was mostly idle (a page waiting for its
+ * stylesheets, say), so the page looked frozen though its code wasn't
+ * running. Only Long Animation Frames can tell the two apart.
+ */
+export type HangKind = "blocked" | "slow-frame";
+
+/** What a hang is put down to. `script`: the one credited, the event's stack frame. */
+export type HangCause = "script" | "rendering" | "unattributed" | "slow-frame" | "timer";
 
 /** One hang, as a detector measured it. */
 export interface HangReport {
   detector: HangDetector;
-  /** When the main thread stopped, ms since the epoch. */
+  kind: HangKind;
+  /** When the main thread stopped, or the slow frame began, ms since the epoch. */
   startedAtMs: number;
-  /** How long the app's code kept it busy: pauses in dialogs are left out. */
+  /**
+   * How long it lasted, pauses in dialogs left out: the time the app's code
+   * kept the thread busy, or for a slow frame the whole frame.
+   */
   blockedMs: number;
-  /** Long Animation Frames: the whole frame, its pauses, and the part past 50 ms per task. */
+  /** Long Animation Frames: the whole frame, its pauses, the part past 50 ms per task, and its rendering. */
   frameDurationMs?: number;
   pausedMs?: number;
   blockingDurationMs?: number;
-  /** Long Animation Frames: the scripts the frame ran, and the one it's credited to. */
+  renderMs?: number;
+  /** Long Animation Frames: the scripts the frame ran, and the one that ran longest. */
   scripts?: ReadonlyArray<LoafScript>;
   heaviest?: LoafScript;
   /** The timer probe: how finely it measures. */
@@ -83,23 +115,52 @@ function functionNameOf(script: LoafScript): string {
 const roundedMs = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined;
 
+const finiteMs = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+
+/** The script a hang is credited to: the one that ran longest, when it ran for at least half of the hang. */
+export function creditedScript(report: HangReport): LoafScript | undefined {
+  const { heaviest } = report;
+  // A slow frame is nobody's code running.
+  if (!heaviest || report.kind === "slow-frame") return undefined;
+  const ran = finiteMs(heaviest.duration) - finiteMs(heaviest.pauseDuration);
+  return ran >= report.blockedMs * CREDIT_SHARE ? heaviest : undefined;
+}
+
+// What a credited script groups by: its function, or for an anonymous
+// callback what the browser says called it, which tells one timer or promise
+// callback from another's kind where "anonymous" tells nothing.
+function groupNameOf(script: LoafScript, privacy: EffectivePrivacy): string {
+  if (!script.sourceFunctionName && script.invoker && NAMED_INVOKER_TYPES.has(script.invokerType ?? "")) {
+    return truncate({ text: safeScriptText(script.invoker, privacy), maxLength: MAX_FUNCTION_CHARS });
+  }
+  return functionNameOf(script);
+}
+
+/** What the hang is put down to. */
+export function hangCause(report: HangReport): HangCause {
+  if (report.detector === "timer-gap") return "timer";
+  if (report.kind === "slow-frame") return "slow-frame";
+  if (creditedScript(report)) return "script";
+  // No script to credit. Rendering for half of it: style, layout or paint took
+  // the time. Otherwise the browser didn't say, and a frame that lists no
+  // script isn't proof of rendering: the browser leaves out short scripts,
+  // another frame's work, HTML parsing, garbage collection and extensions.
+  return finiteMs(report.renderMs) >= report.blockedMs * CREDIT_SHARE ? "rendering" : "unattributed";
+}
+
 /** The `exception` attributes of a hang. */
 export function hangAttributes(
   report: HangReport,
   context: { route: string; privacy: EffectivePrivacy; position: ScriptPosition | null }
 ): ErrorEventAttributes {
-  const { heaviest } = report;
+  const credited = creditedScript(report);
   const blocked = Math.round(report.blockedMs);
-  const fingerprint =
-    report.detector === "timer-gap"
-      ? `${APP_HANG}:timer:${context.route}:${bucketDuration(blocked)}`
-      : heaviest
-        ? `${APP_HANG}:${heaviest.invokerType || "unknown"}:${context.route}:${functionNameOf(heaviest)}`
-        : // A frame with no script: style, layout or paint took the time.
-          `${APP_HANG}:rendering:${context.route}:${bucketDuration(blocked)}`;
 
   const metadata: Record<string, unknown> = {
     detector: report.detector,
+    kind: report.kind,
+    cause: hangCause(report),
+    route: context.route,
     hang_duration_ms: blocked,
     hang_started_at: Math.round(report.startedAtMs),
     // Detected only once the thread is free again: a page that never came
@@ -112,7 +173,13 @@ export function hangAttributes(
     metadata.frame_duration_ms = roundedMs(report.frameDurationMs);
     metadata.paused_ms = roundedMs(report.pausedMs) ?? 0;
     metadata.blocking_duration_ms = roundedMs(report.blockingDurationMs);
+    metadata.render_duration_ms = roundedMs(report.renderMs) ?? 0;
     metadata.position = context.position?.source ?? "none";
+    if (credited) {
+      // The credited script, as hangs used to group by it: to filter and count by.
+      metadata.script_invoker_type = credited.invokerType || "unknown";
+      metadata.script_function = groupNameOf(credited, context.privacy);
+    }
     // The longest few, longest first. Invokers and URLs: redacted as the page URL's are.
     metadata.scripts = [...(report.scripts ?? [])]
       .sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0))
@@ -131,20 +198,21 @@ export function hangAttributes(
 
   return {
     error_type: APP_HANG,
-    error_message: hangMessage(blocked),
-    // One frame: the function the browser called. The frame's other scripts
-    // ran beside it, not under it, so they aren't a call stack.
-    error_stacktrace: heaviest?.sourceURL
+    error_message: HANG_MESSAGE,
+    // One frame: the function the browser called, when the hang is its
+    // doing. The frame's other scripts ran beside it, not under it, so they
+    // aren't a call stack.
+    error_stacktrace: credited?.sourceURL
       ? [
           {
-            filename: heaviest.sourceURL,
-            function: functionNameOf(heaviest),
+            filename: credited.sourceURL,
+            function: functionNameOf(credited),
             lineno: context.position?.lineno ?? 0,
             colno: context.position?.colno ?? 0,
           },
         ]
       : [],
-    error_fingerprint: fingerprint,
+    error_fingerprint: APP_HANG,
     // The user couldn't use the page: nothing handled it.
     error_handled: false,
     error_metadata: metadata,

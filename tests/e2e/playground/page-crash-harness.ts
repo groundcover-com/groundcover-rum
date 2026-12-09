@@ -70,6 +70,14 @@ export function crashHelpers(current: () => Collector) {
     await page.goto(then);
   }
 
+  // The same, by a reload: what a user does with a crashed tab.
+  async function dieByReload(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      (window as unknown as { __gcDie?: boolean }).__gcDie = true;
+    });
+    await page.reload();
+  }
+
   // A dead page's snapshot, written straight into storage: no page holds its lock.
   async function seed(page: Page, pageId: string, overrides: Record<string, unknown> = {}): Promise<void> {
     await page.evaluate(
@@ -112,5 +120,13 @@ export function crashHelpers(current: () => Collector) {
     return page;
   }
 
-  return { open, snapshots, ownSnapshot, sessionId, die, seed, crashes, waitForCrashes, sendSentinel, expectNoCrash, newTab };
+  // A page of the app that stays open through the test: what shows the browser
+  // kept running. Returns how to tell another page's snapshot from its own.
+  async function sibling(context: BrowserContext): Promise<(snapshot: Snapshot) => boolean> {
+    const page = await newTab(context);
+    const { pageId } = await ownSnapshot(page);
+    return (snapshot) => snapshot.pageId !== pageId;
+  }
+
+  return { open, snapshots, ownSnapshot, sessionId, die, dieByReload, seed, crashes, waitForCrashes, sendSentinel, expectNoCrash, newTab, sibling };
 }

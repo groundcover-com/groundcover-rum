@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolvePrivacy } from "@groundcover/rum-core/privacy/config";
-import { hangAttributes, routeOf, safeScriptText, type HangReport } from "./hang-event";
+import { creditedScript, hangAttributes, routeOf, safeScriptText, type HangReport } from "./hang-event";
 
 const MASKED = resolvePrivacy({});
 const ALLOW = resolvePrivacy({ privacy: { level: "allow" } } as never);
@@ -16,6 +16,7 @@ const frameReport = (overrides: Partial<HangReport> = {}): HangReport => {
   };
   return {
     detector: "long-animation-frame",
+    kind: "blocked",
     startedAtMs: 1_764_671_234_123.4,
     blockedMs: 3_140.2,
     frameDurationMs: 3_140.2,
@@ -77,8 +78,8 @@ describe("hangAttributes", () => {
     expect(attributes).toMatchObject({
       error_type: "AppHang",
       error_handled: false,
-      error_message: "Main thread blocked for 3140ms",
-      error_fingerprint: "AppHang:event-listener:/checkout:applyFilters",
+      error_message: "Page stopped responding",
+      error_fingerprint: "AppHang",
       error_stacktrace: [
         {
           filename: "https://app.example.com/assets/index-3f9a.js",
@@ -89,6 +90,11 @@ describe("hangAttributes", () => {
       ],
       error_metadata: {
         detector: "long-animation-frame",
+        kind: "blocked",
+        cause: "script",
+        route: "/checkout",
+        script_invoker_type: "event-listener",
+        script_function: "applyFilters",
         hang_duration_ms: 3_140,
         frame_duration_ms: 3_140,
         paused_ms: 0,
@@ -146,29 +152,116 @@ describe("hangAttributes", () => {
     const report = frameReport();
     report.heaviest = { ...report.heaviest!, sourceFunctionName: "" };
     const attributes = hangAttributes(report, { route: "/", privacy: MASKED, position: null });
-    expect(attributes.error_fingerprint).toBe("AppHang:event-listener:/:anonymous");
+    expect(attributes.error_fingerprint).toBe("AppHang");
+  expect(attributes.error_metadata).toMatchObject({ cause: "script", route: "/", script_invoker_type: "event-listener", script_function: "anonymous" });
   });
 
-  it("groups a frame with no script by its duration: style, layout or paint took the time", () => {
-    const attributes = hangAttributes(frameReport({ scripts: [], heaviest: undefined }), {
-      route: "/feed",
+  it("groups an anonymous timer or promise callback by what called it", () => {
+    const report = frameReport();
+    report.heaviest = { ...report.heaviest!, sourceFunctionName: "", invokerType: "resolve-promise", invoker: "Response.json.then" };
+    const attributes = hangAttributes(report, { route: "/", privacy: MASKED, position: null });
+    expect(attributes.error_fingerprint).toBe("AppHang");
+    expect(attributes.error_metadata).toMatchObject({ cause: "script", route: "/", script_invoker_type: "resolve-promise", script_function: "Response.json.then" });
+    // The frame still says what the function is called: nothing.
+    expect(attributes.error_stacktrace?.[0]?.function).toBe("anonymous");
+  });
+
+  it("credits the longest script only when it ran for at least half of the hang", () => {
+    const heaviest = { duration: 1_600, sourceURL: "https://app.example.com/a.js", sourceFunctionName: "f" };
+    expect(creditedScript(frameReport({ blockedMs: 3_200, heaviest }))).toBe(heaviest);
+    expect(creditedScript(frameReport({ blockedMs: 3_201, heaviest }))).toBeUndefined();
+    // Time it spent in an alert() isn't it running.
+    expect(creditedScript(frameReport({ blockedMs: 3_200, heaviest: { ...heaviest, pauseDuration: 1 } }))).toBeUndefined();
+    expect(creditedScript(frameReport({ heaviest: undefined }))).toBeUndefined();
+  });
+
+  it("doesn't blame a script that ran for a moment of a long render: no frame, grouped as rendering", () => {
+    const heaviest = {
+      duration: 48,
+      invoker: "#document.onkeydown",
+      invokerType: "event-listener",
+      sourceURL: "https://app.example.com/assets/ui-2b1c.js",
+      sourceFunctionName: "onKeyDown",
+      sourceCharPosition: 22_540,
+    };
+    const attributes = hangAttributes(
+      frameReport({ blockedMs: 2_045, frameDurationMs: 2_123, blockingDurationMs: 1_995, renderMs: 2_060, scripts: [heaviest], heaviest }),
+      { route: "/explore", privacy: MASKED, position: null }
+    );
+    expect(attributes.error_fingerprint).toBe("AppHang");
+    expect(attributes.error_metadata).toMatchObject({ cause: "rendering", route: "/explore" });
+    expect(attributes.error_stacktrace).toEqual([]);
+    expect(attributes.error_metadata).toMatchObject({ position: "none", render_duration_ms: 2_060 });
+    // What ran is still there to read.
+    expect(attributes.error_metadata!.scripts).toEqual([expect.objectContaining({ source_function: "onKeyDown", duration_ms: 48 })]);
+  });
+
+  it("groups a hang neither a script nor rendering explains as unattributed", () => {
+    const heaviest = { duration: 48, invokerType: "event-listener", sourceURL: "https://app.example.com/a.js" };
+    const attributes = hangAttributes(frameReport({ blockedMs: 2_045, renderMs: 30, scripts: [heaviest], heaviest }), {
+      route: "/explore",
       privacy: MASKED,
       position: null,
     });
-    expect(attributes.error_fingerprint).toBe("AppHang:rendering:/feed:3s");
+    expect(attributes.error_fingerprint).toBe("AppHang");
+    expect(attributes.error_metadata).toMatchObject({ cause: "unattributed", route: "/explore" });
     expect(attributes.error_stacktrace).toEqual([]);
   });
 
-  it("shapes a timer-probe hang with no frames, grouped by route and duration", () => {
+  it("shapes a frame that was slow to be drawn as its own kind, with no script to blame", () => {
     const attributes = hangAttributes(
-      { detector: "timer-gap", startedAtMs: 1_000, blockedMs: 2_400, precisionMs: 1_000 },
+      frameReport({ kind: "slow-frame", blockedMs: 2_814, frameDurationMs: 2_814, blockingDurationMs: 0, renderMs: 4 }),
+      { route: "/tenants/join", privacy: MASKED, position: null }
+    );
+    expect(attributes).toMatchObject({
+      error_type: "AppHang",
+      error_message: "Page stopped responding",
+      error_fingerprint: "AppHang",
+      error_stacktrace: [],
+      error_metadata: { kind: "slow-frame", cause: "slow-frame", route: "/tenants/join", hang_duration_ms: 2_814, frame_duration_ms: 2_814, blocking_duration_ms: 0, position: "none" },
+    });
+  });
+
+  it("puts a frame with no script down to rendering only when rendering took half of it", () => {
+    const context = { route: "/feed", privacy: MASKED, position: null };
+    const rendered = hangAttributes(frameReport({ scripts: [], heaviest: undefined, blockedMs: 3_000, renderMs: 1_600 }), context);
+    expect(rendered.error_fingerprint).toBe("AppHang");
+    expect(rendered.error_metadata).toMatchObject({ cause: "rendering", route: "/feed" });
+    expect(rendered.error_stacktrace).toEqual([]);
+
+    // The browser lists no script for an extension's, another frame's or the parser's work.
+    const unlisted = hangAttributes(frameReport({ scripts: [], heaviest: undefined, blockedMs: 3_000, renderMs: 12 }), context);
+    expect(unlisted.error_metadata).toMatchObject({ cause: "unattributed", route: "/feed" });
+    expect(unlisted.error_stacktrace).toEqual([]);
+  });
+
+  it("gives every hang one message and one fingerprint, whatever it is, so a list of exceptions shows them as one", () => {
+    const context = { route: "/feed", privacy: MASKED, position: null };
+    const hangs = [
+      hangAttributes(frameReport(), context),
+      hangAttributes(frameReport({ blockedMs: 5_000 }), { ...context, route: "/checkout" }),
+      hangAttributes(frameReport({ kind: "slow-frame" }), context),
+      hangAttributes(frameReport({ scripts: [], heaviest: undefined, blockedMs: 3_000, renderMs: 2_900 }), context),
+      hangAttributes({ detector: "timer-gap", kind: "blocked", startedAtMs: 1_000, blockedMs: 2_400 }, context),
+    ];
+    expect(new Set(hangs.map((hang) => `${hang.error_type}|${hang.error_message}|${hang.error_fingerprint}`))).toEqual(
+      new Set(["AppHang|Page stopped responding|AppHang"])
+    );
+    // What tells them apart is in the metadata.
+    expect(hangs.map((hang) => hang.error_metadata!.cause)).toEqual(["script", "script", "slow-frame", "rendering", "timer"]);
+  });
+
+  it("shapes a timer-probe hang with no frames, its cause and route in the metadata", () => {
+    const attributes = hangAttributes(
+      { detector: "timer-gap", kind: "blocked", startedAtMs: 1_000, blockedMs: 2_400, precisionMs: 1_000 },
       { route: "/feed", privacy: MASKED, position: null }
     );
     expect(attributes).toMatchObject({
       error_type: "AppHang",
-      error_fingerprint: "AppHang:timer:/feed:2s",
+      error_fingerprint: "AppHang",
       error_stacktrace: [],
-      error_metadata: { detector: "timer-gap", precision_ms: 1_000, hang_duration_ms: 2_400 },
+      error_message: "Page stopped responding",
+      error_metadata: { detector: "timer-gap", kind: "blocked", cause: "timer", route: "/feed", precision_ms: 1_000, hang_duration_ms: 2_400 },
     });
     expect(attributes.error_metadata).not.toHaveProperty("scripts");
   });

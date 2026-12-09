@@ -132,7 +132,7 @@ groundcover.init({
 | `sessionSampleRate` | `number` | `1` | Fraction of sessions captured (0–1). |
 | `enabledEvents` | `Array<…>` | `[]` | Instrumentations to enable. **Empty = all.** Members: `dom`, `network`, `exceptions`, `logs`, `pageload`, `navigation`, `performance`, `replay`, `hangs`, `crashes`. A list you pass turns on only what it names, so add `hangs` and `crashes` to keep them (from `2.5.0`). Note: `replay` still requires an explicit [`startReplayRecording()`](#session-replay) call — it never auto-starts. |
 | `excludedUrls` | `Array<string \| RegExp>` | — | Network requests matching these are not captured. `data:` and `blob:` URLs are never captured: they are read from memory, not the network. |
-| `hangThresholdMs` | `number` | `2000` | From `2.5.0`. How long the main thread must be blocked before an `AppHang` is sent, in ms (250–60000; anything else falls back to 2000 with a warning). Values under 1000 act as 1000 in Safari and Firefox. Read at `init()`: `updateConfig` doesn't change it. See [Hangs](#hangs-apphang). |
+| `hangThresholdMs` | `number` | `2000` | From `2.5.0`. How long the main thread must be blocked, or a frame late to be drawn, before an `AppHang` is sent, in ms (250–60000; anything else falls back to 2000 with a warning). Values under 1000 act as 1000 in Safari and Firefox. Read at `init()`: `updateConfig` doesn't change it. See [Hangs](#hangs-apphang). |
 | `sessionMaxDuration` | `number` | `4h` | Target max session length in ms (1 min – 8 h). See [session lifecycle](#session-lifecycle). |
 | `beforeSend` | `(event) => boolean` | — | Drop gate — return `false` to discard an event. Runs after redaction/enrichment; see [event lifecycle](#architecture). |
 | `enrichEvent` | `(event) => event` | — | Mutate/replace an event before batching. Runs right after `beforeSend`; see [event lifecycle](#architecture). |
@@ -500,30 +500,51 @@ groundcover.stopReplayRecording();
 
 From `2.5.0`. The SDK sends two kinds of `exception` without any code from you: `AppHang`, when
 the main thread was blocked long enough that the page stopped responding, and `PageCrash`, when a
-page died while the user was looking at it. These are the error types the React Native SDK sends,
-so they land in the same views and group by the same rules. Both are on by default; if you pass an
+page crashed while the user was looking at it. These are the error types the React Native SDK sends,
+so they land in the same views. Both are on by default; if you pass an
 explicit `enabledEvents` list, add `"hangs"` and `"crashes"` to it. `options.errors.ignore`,
 `beforeSend` and `enrichEvent` apply to both.
 
 ### Hangs (`AppHang`)
 
-A hang is sent once the main thread is free again, with the message
-`Main thread blocked for <n>ms` and `error_metadata.hang_duration_ms`. Its timestamp is when the
+A hang is sent once the main thread is free again. Every hang has the same message,
+`Page stopped responding`, and the same fingerprint, `AppHang`, so a list of exceptions shows the
+app's hangs as one, with its count and the people it reached; what tells them apart is in
+`error_metadata`: the `kind`, the `cause`, the `route` and `hang_duration_ms`. (The React Native
+SDK's message carries the duration, so its hangs list one by one.) A hang's timestamp is when the
 block started, by the wall clock, so it's right even after the computer slept.
 
 - **Chrome and Edge** report hangs through
   [Long Animation Frames](https://developer.mozilla.org/docs/Web/API/PerformanceLongAnimationFrameTiming):
-  each frame whose code kept the thread busy for at least `hangThresholdMs` is one hang. It's
-  credited to the script that ran longest, which becomes the event's one stack frame (file,
-  function, line and column, so your source maps resolve it), and `error_metadata.scripts` lists
-  the frame's five longest scripts with what started each, such as `BUTTON#pay.onclick`. URLs in
-  those are redacted as the page URL is. When the browser gives only an offset into the script, the
-  SDK reads the script's text to find the line: only a script from the page's own origin, never the
-  page itself; usually from the HTTP cache, once per position in a script, and never reported as a
-  `network` event. A Content-Security-Policy whose `connect-src` leaves out the page's own origin
-  blocks the read (and reports it, if the policy reports violations). After the browser refuses a
-  read (CSP or network), or a read takes over 3 seconds, the SDK reads no more on that page, and
-  the hang is sent without a line, as it is when the page is left during a read.
+  each frame that lasted at least `hangThresholdMs` is one hang, of one of two kinds, in
+  `error_metadata.kind`:
+  - **`blocked`**: the main thread was busy that long, so the page neither drew nor answered input.
+    Its duration is the time the thread was busy (from the frame's blocking time and the time its
+    scripts ran), not the whole frame, which is in `error_metadata.frame_duration_ms`.
+  - **`slow-frame`**: the frame took that long to reach the screen while the thread was mostly
+    idle, as on a page still waiting for its stylesheets. The page looked frozen though none of
+    your code was running. Its duration is the frame's, and it has no stack frame.
+- **The script.** A `blocked` hang is credited to the script that ran longest in the frame when
+  that script ran for at least half of the hang. It becomes the event's one stack frame (file,
+  function, line and column, so your source maps resolve it), and `error_metadata.cause` is
+  `script`, with `script_invoker_type` (such as `event-listener`) and `script_function`; an
+  anonymous timer or promise callback is named by what called it, such as `Response.json.then`. A
+  hang no script ran half of has no stack frame: its cause is `rendering` (rendering took half of
+  it, in `error_metadata.render_duration_ms`) or `unattributed` (the browser didn't say, as for
+  work it lists no script for: an extension, another frame, HTML parsing). Either way `error_metadata.scripts` lists the frame's five longest scripts with what
+  started each, such as `BUTTON#pay.onclick`. URLs in those are redacted as the page URL is.
+- **The line and column.** When the browser gives only an offset into the script, the SDK reads the
+  script's text to find the line: usually from the HTTP cache, once per position in a script, and
+  never reported as a `network` event. It reads scripts from the page's own origin (never the page
+  itself), and a script from another origin, such as a CDN, only when the page loads that script
+  with CORS: a module script, a preloaded module, or a classic script with `crossorigin`. A chunk
+  no tag loads is read when the page loads a module from its origin. A script
+  loaded from another origin without CORS is never read, so its hangs have no line; add
+  `crossorigin` to its tag (and CORS headers on the server) to get one. A Content-Security-Policy
+  whose `connect-src` leaves out the script's origin blocks the read (and reports it, if the policy
+  reports violations). After the browser refuses a read (CSP, CORS or network), or a read takes
+  over 3 seconds, the SDK reads no more from that origin on that page, and the hang is sent
+  without a line, as it is when the page is left during a read.
 - **Safari and Firefox** have no Long Animation Frames, so a timer that should run every second
   measures how late it runs. The event is the same, with no stack frame and
   `error_metadata.precision_ms: 1000`; `hangThresholdMs` values under 1000 act as 1000 there. The
@@ -532,13 +553,13 @@ block started, by the wall clock, so it's right even after the computer slept.
   browser's "Leave site?" prompt open; anything while the page is hidden or frozen, or while the
   computer sleeps; and any block longer than 2 minutes, which is the browser or the computer
   pausing the page rather than the page's own code.
-- **Grouping:** by what started the credited script (its `invoker_type`, such as
-  `event-listener`), its function and the route, with every path segment that holds a digit
-  replaced (`/orders/#` for `/orders/1234`). A hang with no script is grouped by the route and its
-  duration in whole seconds (`<1s`, `3s`, … `30s+`).
+- **Telling hangs apart:** `error_metadata.cause` is `script`, `rendering`, `unattributed`,
+  `slow-frame`, or `timer` in Safari and Firefox, and `error_metadata.route` is the page's route,
+  with every path segment that holds a digit replaced (`/orders/#` for `/orders/1234`). Filter and
+  count by those, and by `script_function`, to find where the app hangs and why.
 - **Every hang is sent**, with its own duration: there's no limit per session, and
-  [deduplication](#deduplication) doesn't merge them. To send fewer, raise `hangThresholdMs` or
-  leave them out with [`errors.ignore`](#leaving-out-exceptions).
+  [deduplication](#deduplication) doesn't merge them. To send fewer, raise `hangThresholdMs`; to
+  send none, leave them out with [`errors.ignore`](#leaving-out-exceptions).
 
 In Chrome and Edge the SDK doesn't wrap your callbacks to report errors hidden as `"Script error."`
 (see [below](#errors-hidden-as-script-error)): Long Animation Frames credit the function the browser
@@ -551,10 +572,19 @@ the page that reads them. The cost: there, an error thrown inside a third-party 
 A page that dies can't report itself: its process crashed or ran out of memory, or the user closed
 a tab that had stopped responding. So, while it's open, each page keeps a small record of itself in
 `localStorage` and holds a [Web Lock](https://developer.mozilla.org/docs/Web/API/Web_Locks_API)
-named after it, and deletes the record when it leaves. The next page of the same app to load, in
-that tab or another, finds a record whose lock nobody holds and sends it as a `PageCrash`
-(`error_metadata.fatal: true`), under the dead page's session and view, timed at the last moment
-that page was seen.
+named after it, and deletes the record when it leaves. The next page of the same app to load
+finds a record whose lock nobody holds: a page that stopped without leaving.
+
+That alone isn't a crash, because a browser that quit, was killed or lost power leaves the same
+record. So the SDK sends a `PageCrash` (`error_metadata.fatal: true`, under the dead page's
+session and view, timed at the last moment that page was seen) only when it can show that the
+browser kept running after the page stopped. `error_metadata.proof` says how:
+
+- **`same-tab`:** the new page is a reload in the dead page's own tab. Each page notes its id in
+  the tab's `sessionStorage`, which lasts as long as the tab, so a reload that finds the dead
+  page's id there means the tab outlived its page: the user reloaded a crashed tab.
+- **`sibling`:** another page of the app that was already open when the dead page was last seen is
+  still open. The browser never stopped, so the page stopped alone.
 
 - **What it says:** `error_metadata.crash_report_id` is the dead page's id, and the event's
   timestamp the last time the page recorded itself: when it was shown or hidden, and after the
@@ -564,7 +594,18 @@ that page was seen.
   such as a background tab the browser discarded; a page restored from the back/forward cache; and a
   page that's still open or hung, which still holds its lock (its hang arrives as an `AppHang` if it
   recovers).
-- **Sent once:** the lock decides which page sends a record, even when several load at the same
+- **Not reported:** a page that stopped with nothing to show the browser kept running. That is
+  every page that was open when the browser quit or was killed, or the computer shut down, and
+  also a real crash when the crashed tab was the only page of the app and the user closed it and
+  came back in a new tab. In the dead page's own tab only a reload counts. A browser that brings
+  back the tabs of its last session loads them from each tab's history (`back_forward`), and a
+  plain navigation may follow a restored tab that first showed a page without the SDK, such as a
+  login page. A record found in its own tab any other way than by a reload, or in a browser that
+  doesn't say how the page was reached, is deleted unsent, since no later page could prove it.
+- **Safari:** it reloads a crashed tab itself, from the tab's history, so that tab can't be told
+  from a restored one and its record is deleted. In Safari a crash is reported only with a
+  `sibling`.
+- **Sent once:** a second lock decides which page sends a record, even when several load at the same
   moment. A record the collector refuses is kept and sent again, with the same
   `crash_report_id`, by a later load.
 - **Sampling:** a page reports a dead page even when its own session isn't sampled, because the dead
@@ -574,18 +615,17 @@ that page was seen.
 - **Limits:** a crash is found only when the user loads the app again in that browser. A hung page
   that's closed is not always a crash: Firefox stops its script and then lets it leave normally, and
   Safari can keep a closed page's script, and its lock, running for a while, so its crash is found
-  only by a load after that. A page that was visible when the whole browser stopped without closing
-  its pages (the computer shut down or lost power, or the browser was force-quit or killed) is also
-  sent as a `PageCrash`, since to the next load it looks the same as a page that died; Windows
-  shutting down with the browser open is the most common case.
+  only by a load after that. The two proofs were checked in Chrome and Safari on macOS, not yet in
+  Firefox or Edge.
 
 #### What's stored in the browser
 
 Each page's record is under `gc_rum_page:<appId>:<pageId>` in `localStorage`. It holds the
 session's attributes (with the user's `id` only, no other user fields), the current view (path,
-URL and title, as events send them) and when the page was last seen, and no events. It's
-deleted when the page leaves or is reported, or unsent once its page is gone and 7 days have
-passed.
+URL and title, as events send them) and when the page started and was last seen, and no events.
+It's deleted when the page leaves or is reported, when its own tab loads the app again without
+proving a crash, or by a later load once its page is gone and 7 days have passed. Each tab also keeps the id of its current page under
+`gc_rum_tab_page:<appId>` in `sessionStorage`.
 
 ### Slow interactions (INP)
 
