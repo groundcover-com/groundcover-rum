@@ -102,7 +102,7 @@ export type BrowserEventName =
   | "replay"
   /** Main-thread hangs, sent as `AppHang` exceptions. See `hangThresholdMs`. */
   | "hangs"
-  /** Pages that died while visible, sent as `PageCrash` exceptions on the next load. */
+  /** Pages that crashed while visible, sent as `PageCrash` exceptions on the next load when the browser provably kept running. */
   | "crashes";
 
 /**

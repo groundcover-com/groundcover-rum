@@ -20,7 +20,7 @@ import { webStorage } from "../platform/web-platform";
 //
 // - The tab: each page notes its id in the tab's sessionStorage, which lives as
 //   long as the tab. A page that finds a dead page's id there is loading in
-//   that page's tab.
+//   that page's tab, and a reload there is what follows a crashed tab.
 // - A sibling: a page of the app that was already recording when the dead page
 //   was last seen, and still holds its lock.
 
@@ -31,10 +31,18 @@ export const reportLockName = (appId: string, pageId: string): string => `gc_rum
 
 const tabKey = (appId: string): string => `gc_rum_tab_page:${appId}`;
 
-/** The page of this app the tab held last; null when there's none, or it can't be read. */
-export function tabPageId(appId: string): string | null {
+/**
+ * The page of this app the tab held last; null when there's none, or it can't
+ * be read. Taken, not read: a page that doesn't record would otherwise leave
+ * it for a later page of the tab, which could then take a browser that quit
+ * two pages ago for a crash.
+ */
+export function takeTabPageId(appId: string): string | null {
   try {
-    return webStorage("sessionStorage")?.getItem(tabKey(appId)) ?? null;
+    const storage = webStorage("sessionStorage");
+    const pageId = storage?.getItem(tabKey(appId)) ?? null;
+    if (pageId !== null) storage?.removeItem(tabKey(appId));
+    return pageId;
   } catch {
     return null;
   }

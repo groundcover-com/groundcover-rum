@@ -21,8 +21,25 @@ export class FakeLockManager {
     });
   }
 
-  query(): Promise<{ held: Array<{ name: string; mode: string }>; pending: never[] }> {
-    return Promise.resolve({ held: [...this.held].map((name) => ({ name, mode: "exclusive" })), pending: [] });
+  /** For tests: an error `query()` rejects with. */
+  queryError: Error | null = null;
+  private queryGate: Promise<void> | null = null;
+
+  // Answers with what's held when it resolves, as a browser does.
+  query = async (): Promise<{ held: Array<{ name: string; mode: string }>; pending: never[] }> => {
+    if (this.queryError) throw this.queryError;
+    await this.queryGate;
+    return { held: [...this.held].map((name) => ({ name, mode: "exclusive" })), pending: [] };
+  };
+
+  /** `query()` doesn't answer until the returned function is called. */
+  holdQuery(): () => void {
+    let open!: () => void;
+    this.queryGate = new Promise<void>((resolve) => (open = resolve));
+    return () => {
+      this.queryGate = null;
+      open();
+    };
   }
 
   isHeld(name: string): boolean {

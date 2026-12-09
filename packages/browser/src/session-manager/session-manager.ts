@@ -30,7 +30,7 @@ import { createWebBatchSender } from "@/platform/batch-sender";
 import { PageSnapshotStore } from "../crash/page-snapshot-store";
 import { PageLifeRecorder } from "../crash/page-life-recorder";
 import { CrashReporter } from "../crash/crash-reporter";
-import { canTrackPageLife, navigationType, tabPageId } from "../crash/page-liveness";
+import { canTrackPageLife, navigationType, takeTabPageId } from "../crash/page-liveness";
 
 // Event types that never trigger an immediate size-based flush on the
 // browser — interactions/navigations ride along with the next flushing event.
@@ -153,16 +153,17 @@ export class SessionManager {
       providedSessionId: config.sessionId,
     });
 
-    // Pages of this app that died while visible are reported whether or not
-    // this session is sampled: the dead page's session was (only sampled
-    // pages record). The reporter starts once init is done.
+    // Pages of this app that crashed while visible are reported, when the
+    // crash can be proven, whether or not this session is sampled: the dead
+    // page's session was (only sampled pages record). The reporter starts
+    // once init is done.
     const appId = configManager.getConfig()?.appId ?? "";
     const crashStore =
       appId && isEventEnabled(config.options?.enabledEvents, "crashes") && canTrackPageLife()
         ? new PageSnapshotStore(appId)
         : null;
-    // Read before this page's recorder notes its own id there.
-    const previousPageId = crashStore ? tabPageId(appId) : null;
+    // Taken before this page's recorder notes its own id there.
+    const previousPageId = crashStore ? takeTabPageId(appId) : null;
     const startCrashReporter = () => {
       if (!crashStore) return;
       this.crashReporter = new CrashReporter({

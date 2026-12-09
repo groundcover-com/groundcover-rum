@@ -8,24 +8,21 @@ import { handleError } from "@groundcover/rum-core/common/error-handler";
 import { msToNs } from "@groundcover/rum-core/common/global";
 import type { BaseEvent, ErrorEventAttributes } from "@groundcover/rum-core/events/types";
 import { createWebBatchSender } from "../platform/batch-sender";
-import { MAX_SNAPSHOT_AGE_MS, type PageSnapshot, type PageSnapshotStore } from "./page-snapshot-store";
+import { MAX_SNAPSHOT_AGE_MS, type CrashProof, type PageSnapshot, type PageSnapshotStore } from "./page-snapshot-store";
 import { pageLockName, reportLockName, webLocks, whenActivated } from "./page-liveness";
 
 export const PAGE_CRASH = "PageCrash";
 export const PAGE_CRASH_MESSAGE = "The page stopped while visible";
-
-/** What shows that the browser kept running after the page stopped. */
-export type CrashProof = NonNullable<PageSnapshot["proof"]>;
 
 export interface CrashReporterDeps {
   appId: string;
   config: ConfigManager;
   idGenerator: IdGenerator;
   store: PageSnapshotStore;
-  /** The page this tab held before this one, read before this page noted its own. */
-  previousPageId?: string | null;
-  /** How this page was reached (`navigate`, `reload`, `back_forward`, ...). */
-  navigationType?: string;
+  /** The page this tab held before this one, taken before this page noted its own. */
+  previousPageId: string | null;
+  /** How this page was reached (`navigate`, `reload`, `back_forward`, ...); undefined when the browser doesn't say. */
+  navigationType: string | undefined;
   /** For tests: sends a batch. */
   sendBatch?: BatchSender;
 }
@@ -44,13 +41,18 @@ export interface CrashReporterDeps {
 //   still running: the browser never stopped, so the page stopped alone. One
 //   `PageCrash` is sent, and the snapshot deleted once the collector accepts
 //   it; until then the snapshot keeps the proof, for the load that tries again.
-// - This page loaded in the dead page's tab: the tab outlived the page, so the
-//   same. Unless the page came from the tab's history (`back_forward`), which
-//   is how a browser brings back the tabs of a session that ended: then the
-//   browser may have quit, and the snapshot is deleted unsent. Safari reloads
-//   a crashed tab that way too, so there only a sibling proves a crash.
+// - This page is a reload in the dead page's tab: the tab outlived the page, so
+//   the same. Reached any other way, the browser may have quit, and the
+//   snapshot is deleted unsent, since no later page can prove more: a browser
+//   brings back a session's tabs from their history (`back_forward`), and
+//   Safari reloads a crashed tab that way too, so there only a sibling proves
+//   a crash. A navigation proves nothing either: the tab may have been
+//   restored onto a page that doesn't run the SDK, such as a login page.
 // - Neither: the browser may have quit, been killed or lost power. Not
 //   reported, and left for the page's own tab to settle, or to turn 7 days old.
+//
+// Without `locks.query` nothing shows which pages run, so only snapshots over
+// 7 days old are deleted.
 //
 // Like React Native's crash drain, each crash goes in its own batch under the
 // dead page's envelope (its session, its user), never this page's, with
@@ -89,8 +91,15 @@ export class CrashReporter {
     // The snapshots first, then the locks: a page holds its lock before it
     // writes its snapshot, so none read here can look dead while it's starting.
     const pageIds = store.pageIds();
-    const held = new Set((await locks.query()).held?.map((lock) => lock.name));
+    const held = await heldLocks(locks);
     if (this.stopped) return;
+    if (!held) {
+      for (const pageId of pageIds) {
+        const snapshot = store.read(pageId);
+        if (!snapshot || Date.now() - snapshot.lastSeenAt > MAX_SNAPSHOT_AGE_MS) store.remove(pageId);
+      }
+      return;
+    }
     const running = (pageId: string) => held.has(pageLockName(appId, pageId));
     const siblingSince = Math.min(
       ...pageIds.filter(running).map((pageId) => store.read(pageId)?.startedAt ?? Number.POSITIVE_INFINITY)
@@ -110,7 +119,7 @@ export class CrashReporter {
     }
     const proof = this.proof(snapshot, siblingSince);
     if (proof === "unknown") return;
-    if (proof === "restored") {
+    if (proof === "unprovable") {
       this.deps.store.remove(pageId);
       return;
     }
@@ -126,12 +135,13 @@ export class CrashReporter {
     });
   }
 
-  private proof(snapshot: PageSnapshot, siblingSince: number): CrashProof | "restored" | "unknown" {
+  private proof(snapshot: PageSnapshot, siblingSince: number): CrashProof | "unprovable" | "unknown" {
     if (snapshot.proof === "same-tab" || snapshot.proof === "sibling") return snapshot.proof;
-    if (siblingSince < snapshot.lastSeenAt) return "sibling";
+    // Last seen in the future: the clock went back since, so times from before
+    // and after can't be compared.
+    if (snapshot.lastSeenAt <= Date.now() && siblingSince < snapshot.lastSeenAt) return "sibling";
     if (snapshot.pageId !== this.deps.previousPageId) return "unknown";
-    const reached = this.deps.navigationType;
-    return reached && reached !== "back_forward" ? "same-tab" : "restored";
+    return this.deps.navigationType === "reload" ? "same-tab" : "unprovable";
   }
 
   /** @returns whether the snapshot is done with: sent, or dropped on purpose. */
@@ -176,5 +186,15 @@ export class CrashReporter {
         crash_report_id: snapshot.pageId,
       },
     };
+  }
+}
+
+/** The names of the locks held now; null when the browser can't say. */
+async function heldLocks(locks: LockManager): Promise<Set<string> | null> {
+  try {
+    if (typeof locks.query !== "function") return null;
+    return new Set(((await locks.query()).held ?? []).map((lock) => lock.name ?? ""));
+  } catch {
+    return null;
   }
 }

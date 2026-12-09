@@ -6,7 +6,7 @@ import type { EventType } from "./utils";
 /**
  * A collector stub for specs that need to know what ARRIVED, not just what the
  * page sent: sends made while a page is torn down, and sends made on the next
- * page load for a page that died.
+ * page load for a page that crashed.
  *
  * It listens on 127.0.0.1 while the playground is served from localhost, so
  * it's another origin, and the SDK's `apikey` header makes the browser send a

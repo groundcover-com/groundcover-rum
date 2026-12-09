@@ -579,9 +579,9 @@ record. So the SDK sends a `PageCrash` (`error_metadata.fatal: true`, under the 
 session and view, timed at the last moment that page was seen) only when it can show that the
 browser kept running after the page stopped. `error_metadata.proof` says how:
 
-- **`same-tab`:** the new page loaded in the dead page's own tab, and not from the tab's history.
-  Each page notes its id in the tab's `sessionStorage`, which lasts as long as the tab, so finding
-  the dead page's id there means the tab outlived its page: the user reloaded a crashed tab.
+- **`same-tab`:** the new page is a reload in the dead page's own tab. Each page notes its id in
+  the tab's `sessionStorage`, which lasts as long as the tab, so a reload that finds the dead
+  page's id there means the tab outlived its page: the user reloaded a crashed tab.
 - **`sibling`:** another page of the app that was already open when the dead page was last seen is
   still open. The browser never stopped, so the page stopped alone.
 
@@ -596,10 +596,14 @@ browser kept running after the page stopped. `error_metadata.proof` says how:
 - **Not reported:** a page that stopped with nothing to show the browser kept running. That is
   every page that was open when the browser quit or was killed, or the computer shut down, and
   also a real crash when the crashed tab was the only page of the app and the user closed it and
-  came back in a new tab. A browser that brings back the tabs of its last session loads them from
-  each tab's history, which is why a page reached that way (`back_forward`) proves nothing.
-- **Safari:** it reloads a crashed tab itself, also from the tab's history, so a reloaded tab can't
-  be told from a restored one. In Safari a crash is reported only with a `sibling`.
+  came back in a new tab. In the dead page's own tab only a reload counts. A browser that brings
+  back the tabs of its last session loads them from each tab's history (`back_forward`), and a
+  plain navigation may follow a restored tab that first showed a page without the SDK, such as a
+  login page. A record found in its own tab any other way than by a reload, or in a browser that
+  doesn't say how the page was reached, is deleted unsent, since no later page could prove it.
+- **Safari:** it reloads a crashed tab itself, from the tab's history, so that tab can't be told
+  from a restored one and its record is deleted. In Safari a crash is reported only with a
+  `sibling`.
 - **Sent once:** a second lock decides which page sends a record, even when several load at the same
   moment. A record the collector refuses is kept and sent again, with the same
   `crash_report_id`, by a later load.
@@ -618,8 +622,8 @@ browser kept running after the page stopped. `error_metadata.proof` says how:
 Each page's record is under `gc_rum_page:<appId>:<pageId>` in `localStorage`. It holds the
 session's attributes (with the user's `id` only, no other user fields), the current view (path,
 URL and title, as events send them) and when the page started and was last seen, and no events.
-It's deleted when the page leaves or is reported, when its tab is restored, or unsent once its
-page is gone and 7 days have passed. Each tab also keeps the id of its current page under
+It's deleted when the page leaves or is reported, when its own tab loads the app again without
+proving a crash, or by a later load once its page is gone and 7 days have passed. Each tab also keeps the id of its current page under
 `gc_rum_tab_page:<appId>` in `sessionStorage`.
 
 ### Slow interactions (INP)

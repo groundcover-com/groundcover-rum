@@ -3,15 +3,19 @@ import { SafeStorage } from "@groundcover/rum-core/common/storage";
 import type { LocationAttributes } from "../config/types";
 import { webStorage } from "../platform/web-platform";
 
-// What the next page load needs to report a page that died: one snapshot per
+// What the next page load needs to report a page that crashed: one snapshot per
 // live page, in localStorage so any later page of the app on this origin can
 // read it. Keys are scoped by app id, so two apps on one origin never read
 // each other's.
 //
 // It holds as little as the report needs: the batch envelope with the user's
 // id only (no name or email), the page's view as the SDK already sends it
-// (redacted), and when it was last seen. What the user did is in the session's
+// (redacted), when it started recording and was last seen, and, once a later
+// page has proven its crash, the proof. What the user did is in the session's
 // events.
+
+/** What shows that the browser kept running after the page stopped. */
+export type CrashProof = "same-tab" | "sibling";
 
 /** A snapshot this old is deleted unsent: nobody is looking for that crash any more. */
 export const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -30,7 +34,7 @@ export interface PageSnapshot {
   /** Whether the page was visible when last recorded. */
   visible: boolean;
   /** Set by the page that proved the crash, so a later load can send it again. */
-  proof?: "same-tab" | "sibling";
+  proof?: CrashProof;
 }
 
 /** The envelope with only what identifies the user: their id. */
