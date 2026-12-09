@@ -141,10 +141,11 @@ export function hangCause(report: HangReport): HangCause {
   if (report.detector === "timer-gap") return "timer";
   if (report.kind === "slow-frame") return "slow-frame";
   if (creditedScript(report)) return "script";
-  // No script to credit. With no script at all, or rendering for half of it:
-  // style, layout or paint took the time. Otherwise the browser didn't say.
-  const rendering = !report.scripts?.length || finiteMs(report.renderMs) >= report.blockedMs * CREDIT_SHARE;
-  return rendering ? "rendering" : "unattributed";
+  // No script to credit. Rendering for half of it: style, layout or paint took
+  // the time. Otherwise the browser didn't say, and a frame that lists no
+  // script isn't proof of rendering: the browser leaves out short scripts,
+  // another frame's work, HTML parsing, garbage collection and extensions.
+  return finiteMs(report.renderMs) >= report.blockedMs * CREDIT_SHARE ? "rendering" : "unattributed";
 }
 
 /** The `exception` attributes of a hang. */

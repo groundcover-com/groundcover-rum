@@ -101,15 +101,17 @@ export class HangsListener extends BaseListener {
     try {
       // Most frames are far under the threshold: nothing else to work out.
       if (!(entry.duration >= this.threshold)) return;
-      // Time in alert() and the like isn't the app hanging. The frame should
-      // count it, but not every Chrome build does, so the SDK's own record of
-      // open dialogs counts too.
+      // Time in alert() and the like isn't the app hanging. Chrome counts it
+      // in the frame's duration and in its blocking time (158: an alert open
+      // 3 s inside 2 s of work gives 5 s of both), but doesn't always say so
+      // in the scripts' pause time, so the SDK's own record of open dialogs
+      // counts too.
       const paused = Math.max(pausedMs(entry), this.dialogs.overlapMs(entry.startTime, entry.startTime + entry.duration));
       const frame = entry.duration - paused;
       if (!isHang(frame, this.threshold)) return;
       // The frame was that long: was the thread busy for it, or only late to
       // draw? Both froze the page for the user, and they're told apart.
-      const busy = busyMs(entry) - paused;
+      const busy = Math.max(0, busyMs(entry) - paused);
       const blocked = busy >= this.threshold;
       this.report({
         detector: "long-animation-frame",

@@ -63,6 +63,16 @@ describe("Long Animation Frames", () => {
     expect(busyMs({ startTime: 0, duration: 3_000, blockingDuration: 2_990 })).toBe(3_000);
   });
 
+  it("counts a frame of several long tasks in full: the browser leaves 50 ms out of each", () => {
+    // Two 1 s tasks: 950 ms of blocking each, so blocking + 50 would say 1,950.
+    const scripts = [{ duration: 1_000 }, { duration: 1_000 }];
+    expect(busyMs({ startTime: 0, duration: 2_100, blockingDuration: 1_900, scripts })).toBe(2_000);
+    // Scripts that ran for a moment of a long task add nothing.
+    expect(busyMs({ startTime: 0, duration: 3_100, blockingDuration: 3_050, scripts: [{ duration: 40 }] })).toBe(3_100);
+    // An idle frame stays idle, whatever short scripts it ran.
+    expect(busyMs({ startTime: 0, duration: 2_814, blockingDuration: 0, scripts: [{ duration: 30 }, { duration: 45 }] })).toBe(0);
+  });
+
   it("falls back to the frame's duration where the browser gives no blocking time", () => {
     expect(busyMs({ startTime: 0, duration: 3_100 })).toBe(3_100);
     expect(busyMs({ startTime: 0, duration: 3_100, blockingDuration: Number.NaN })).toBe(3_100);

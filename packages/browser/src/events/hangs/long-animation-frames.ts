@@ -65,14 +65,18 @@ export function pausedMs(entry: LoafEntry): number {
  * frame lasts from its first task until it's drawn, and one the browser can't
  * draw yet (a page still waiting for its stylesheets, a window nothing is
  * drawn for) lasts for seconds with the thread idle. The browser's blocking
- * time counts only tasks past 50 ms, so the 50 ms it leaves out of the first
- * goes back in; where the browser gives none, the frame's duration is all
- * there is.
+ * time counts only the part of each task past 50 ms, so the 50 ms it leaves
+ * out of the first goes back in. A frame of several long tasks loses 50 ms for
+ * each, which the time its scripts ran makes up: they run one after another,
+ * never inside each other. Where the browser gives no blocking time, the
+ * frame's duration is all there is.
  */
 export function busyMs(entry: LoafEntry): number {
   const blocking = entry.blockingDuration;
   if (typeof blocking !== "number" || !Number.isFinite(blocking) || blocking < 0) return entry.duration;
-  return blocking > 0 ? Math.min(entry.duration, blocking + LONG_TASK_MS) : 0;
+  if (blocking === 0) return 0;
+  const scripts = (entry.scripts ?? []).reduce((sum, script) => sum + finiteNonNegative(script.duration), 0);
+  return Math.min(entry.duration, Math.max(blocking + LONG_TASK_MS, scripts));
 }
 
 /** How long the frame spent rendering: style, layout and paint, with the callbacks that run then. */

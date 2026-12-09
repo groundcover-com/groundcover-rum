@@ -519,8 +519,8 @@ block started, by the wall clock, so it's right even after the computer slept.
   each frame that lasted at least `hangThresholdMs` is one hang, of one of two kinds, in
   `error_metadata.kind`:
   - **`blocked`**: the main thread was busy that long, so the page neither drew nor answered input.
-    Its duration is the time the thread was busy (from the frame's blocking time), not the whole
-    frame, which is in `error_metadata.frame_duration_ms`.
+    Its duration is the time the thread was busy (from the frame's blocking time and the time its
+    scripts ran), not the whole frame, which is in `error_metadata.frame_duration_ms`.
   - **`slow-frame`**: the frame took that long to reach the screen while the thread was mostly
     idle, as on a page still waiting for its stylesheets. The page looked frozen though none of
     your code was running. Its duration is the frame's, and it has no stack frame.
@@ -530,14 +530,15 @@ block started, by the wall clock, so it's right even after the computer slept.
   `script`, with `script_invoker_type` (such as `event-listener`) and `script_function`; an
   anonymous timer or promise callback is named by what called it, such as `Response.json.then`. A
   hang no script ran half of has no stack frame: its cause is `rendering` (rendering took half of
-  it, in `error_metadata.render_duration_ms`, or the frame ran no script) or `unattributed` (the
-  browser didn't say). Either way `error_metadata.scripts` lists the frame's five longest scripts with what
+  it, in `error_metadata.render_duration_ms`) or `unattributed` (the browser didn't say, as for
+  work it lists no script for: an extension, another frame, HTML parsing). Either way `error_metadata.scripts` lists the frame's five longest scripts with what
   started each, such as `BUTTON#pay.onclick`. URLs in those are redacted as the page URL is.
 - **The line and column.** When the browser gives only an offset into the script, the SDK reads the
   script's text to find the line: usually from the HTTP cache, once per position in a script, and
   never reported as a `network` event. It reads scripts from the page's own origin (never the page
-  itself), and from another origin, such as a CDN, only when the page loads a script from there
-  with CORS: a module script, a preloaded module, or a classic script with `crossorigin`. A script
+  itself), and a script from another origin, such as a CDN, only when the page loads that script
+  with CORS: a module script, a preloaded module, or a classic script with `crossorigin`. A chunk
+  no tag loads is read when the page loads a module from its origin. A script
   loaded from another origin without CORS is never read, so its hangs have no line; add
   `crossorigin` to its tag (and CORS headers on the server) to get one. A Content-Security-Policy
   whose `connect-src` leaves out the script's origin blocks the read (and reports it, if the policy

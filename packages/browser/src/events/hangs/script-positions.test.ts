@@ -117,9 +117,51 @@ describe("ScriptPositions", () => {
     expect(fetchStub).not.toHaveBeenCalled();
   });
 
+  it("reads a cross-origin classic script the page loads with crossorigin, but no other file of its origin", async () => {
+    pageLoads(`<script crossorigin src="${CDN_SCRIPT}"></script>`);
+    const positions = new ScriptPositions();
+    await expect(positions.lookup(script({ sourceURL: CDN_SCRIPT }))).resolves.toMatchObject({ lineno: 2, colno: 7 });
+    // Nothing says a script no element loads is a module the server allows reading.
+    expect(positions.canRead(script({ sourceURL: "https://cdn.example.net/assets/chunk-77aa.js" }))).toBe(false);
+  });
+
+  it("doesn't read a classic script loaded without CORS from an origin the page loads modules from", async () => {
+    pageLoads('<script type="module" src="https://cdn.example.net/assets/index-3f9a.js"></script>');
+    pageLoads('<script src="https://cdn.example.net/legacy/widget.js"></script>');
+    const positions = new ScriptPositions();
+    const plain = script({ sourceURL: "https://cdn.example.net/legacy/widget.js" });
+    expect(positions.canRead(plain)).toBe(false);
+    await expect(positions.lookup(plain)).resolves.toBeNull();
+    expect(fetchStub).not.toHaveBeenCalled();
+    // The origin's modules are still read.
+    expect(positions.canRead(script({ sourceURL: CDN_SCRIPT }))).toBe(true);
+  });
+
+  it("looks at the page's script elements once per script, and again for one it couldn't read only after a while", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const scan = vi.spyOn(document, "querySelectorAll");
+      const positions = new ScriptPositions();
+      const cdn = script({ sourceURL: CDN_SCRIPT });
+      expect(positions.canRead(cdn)).toBe(false);
+      await positions.lookup(cdn);
+      expect(scan).toHaveBeenCalledTimes(1);
+
+      // The page loads it later.
+      pageLoads(`<script type="module" src="${CDN_SCRIPT}"></script>`);
+      expect(positions.canRead(cdn)).toBe(false);
+      vi.advanceTimersByTime(5_000);
+      expect(positions.canRead(cdn)).toBe(true);
+      expect(scan).toHaveBeenCalledTimes(2);
+      await positions.lookup(cdn);
+      expect(scan).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["a module script", '<script type="module" src="https://cdn.example.net/assets/index-3f9a.js"></script>'],
-    ["a classic script with crossorigin", '<script crossorigin src="https://cdn.example.net/assets/index-3f9a.js"></script>'],
     ["a preloaded module", '<link rel="modulepreload" href="https://cdn.example.net/assets/index-3f9a.js">'],
   ])("reads a script from an origin the page loads %s from", async (_what, html) => {
     pageLoads(html);

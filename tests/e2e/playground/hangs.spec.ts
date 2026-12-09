@@ -109,11 +109,15 @@ test.describe("RUM SDK | Main-thread hangs", () => {
     });
     const blocked = hang!.attributes!["error_metadata.hang_duration_ms"] as number;
     expect(hang!.attributes!.error_message).toBe("Page stopped responding");
-    // Long Animation Frames measures the frame; the probe's 1 s tick can
-    // start up to a second into the block.
-    expect(blocked).toBeGreaterThanOrEqual(frames ? 3_000 : 2_000);
+    // Long Animation Frames gives the time the thread was busy, worked out
+    // from the frame's blocking time, so it can land a little under the loop's
+    // 3 s; the probe's 1 s tick can start up to a second into the block.
+    expect(blocked).toBeGreaterThanOrEqual(frames ? 2_900 : 2_000);
     expect(blocked).toBeLessThan(5_000);
-    if (!frames) {
+    if (frames) {
+      expect(hang!.attributes).toMatchObject({ "error_metadata.kind": "blocked", "error_metadata.cause": "script" });
+    } else {
+      expect(hang!.attributes).toMatchObject({ "error_metadata.kind": "blocked", "error_metadata.cause": "timer" });
       expect(hang!.attributes).toMatchObject({ "error_metadata.precision_ms": 1_000 });
       expect(hang!.attributes!.error_fingerprint).toBe("AppHang");
     }
@@ -189,6 +193,47 @@ test.describe("RUM SDK | Main-thread hangs", () => {
     expect(hang!.attributes).toMatchObject({ "error_metadata.position": "none" });
     expect(frameOf(hang!)).toMatchObject({ filename: `${collector.origin}/widget.js`, lineno: 0, colno: 0 });
     expect(collector.requests.filter((request) => request === "GET /widget.js"), "only the page loaded it").toHaveLength(1);
+  });
+
+  test("a cross-origin script the page loads with CORS is read, but not a plain script beside it on that origin", async ({ page }) => {
+    const widget = (name: string) => `// ${name}
+      (function () {
+        var button = document.createElement("button");
+        button.id = "${name}";
+        button.textContent = "${name}";
+        button.addEventListener("click", function () {
+          var marker = "${name}-handler";
+          var end = performance.now() + 3000;
+          while (performance.now() < end) {}
+        });
+        document.body.appendChild(button);
+      })();`;
+    collector.serveScript("/cdn-app.js", widget("cdn-block"), { cors: true });
+    // The server would allow a read, but the page's tag doesn't say so.
+    collector.serveScript("/cdn-plain.js", widget("plain-block"), { cors: true });
+    await open(page);
+    test.skip(!(await hasLongAnimationFrames(page)), "frames need Long Animation Frames (Chromium)");
+    await page.evaluate((origin) => {
+      const withCors = document.createElement("script");
+      withCors.src = `${origin}/cdn-app.js`;
+      withCors.crossOrigin = "anonymous";
+      const plain = document.createElement("script");
+      plain.src = `${origin}/cdn-plain.js`;
+      document.head.append(withCors, plain);
+    }, collector.origin);
+
+    await page.locator("#cdn-block").click();
+    const [read] = await waitForHangs(collector, 1);
+    expect(["script-text", "source-line"]).toContain(read!.attributes!["error_metadata.position"]);
+    const frame = frameOf(read!)!;
+    expect(frame.filename).toBe(`${collector.origin}/cdn-app.js`);
+    expect(await textAt(page, frame.filename, frame.lineno, frame.colno)).toContain("cdn-block-handler");
+
+    await page.locator("#plain-block").click();
+    const [, unread] = await waitForHangs(collector, 2);
+    expect(unread!.attributes).toMatchObject({ "error_metadata.position": "none" });
+    expect(frameOf(unread!)).toMatchObject({ filename: `${collector.origin}/cdn-plain.js`, lineno: 0, colno: 0 });
+    expect(collector.requests.filter((request) => request === "GET /cdn-plain.js"), "only the page loaded it").toHaveLength(1);
   });
 
   test("leaving while the position is read still sends the hang", async ({ page }) => {

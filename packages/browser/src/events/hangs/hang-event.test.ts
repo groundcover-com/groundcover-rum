@@ -222,15 +222,17 @@ describe("hangAttributes", () => {
     });
   });
 
-  it("groups a frame with no script by its duration: style, layout or paint took the time", () => {
-    const attributes = hangAttributes(frameReport({ scripts: [], heaviest: undefined }), {
-      route: "/feed",
-      privacy: MASKED,
-      position: null,
-    });
-    expect(attributes.error_fingerprint).toBe("AppHang");
-    expect(attributes.error_metadata).toMatchObject({ cause: "rendering", route: "/feed" });
-    expect(attributes.error_stacktrace).toEqual([]);
+  it("puts a frame with no script down to rendering only when rendering took half of it", () => {
+    const context = { route: "/feed", privacy: MASKED, position: null };
+    const rendered = hangAttributes(frameReport({ scripts: [], heaviest: undefined, blockedMs: 3_000, renderMs: 1_600 }), context);
+    expect(rendered.error_fingerprint).toBe("AppHang");
+    expect(rendered.error_metadata).toMatchObject({ cause: "rendering", route: "/feed" });
+    expect(rendered.error_stacktrace).toEqual([]);
+
+    // The browser lists no script for an extension's, another frame's or the parser's work.
+    const unlisted = hangAttributes(frameReport({ scripts: [], heaviest: undefined, blockedMs: 3_000, renderMs: 12 }), context);
+    expect(unlisted.error_metadata).toMatchObject({ cause: "unattributed", route: "/feed" });
+    expect(unlisted.error_stacktrace).toEqual([]);
   });
 
   it("gives every hang one message and one fingerprint, whatever it is, so a list of exceptions shows them as one", () => {
@@ -239,7 +241,7 @@ describe("hangAttributes", () => {
       hangAttributes(frameReport(), context),
       hangAttributes(frameReport({ blockedMs: 5_000 }), { ...context, route: "/checkout" }),
       hangAttributes(frameReport({ kind: "slow-frame" }), context),
-      hangAttributes(frameReport({ scripts: [], heaviest: undefined }), context),
+      hangAttributes(frameReport({ scripts: [], heaviest: undefined, blockedMs: 3_000, renderMs: 2_900 }), context),
       hangAttributes({ detector: "timer-gap", kind: "blocked", startedAtMs: 1_000, blockedMs: 2_400 }, context),
     ];
     expect(new Set(hangs.map((hang) => `${hang.error_type}|${hang.error_message}|${hang.error_fingerprint}`))).toEqual(
@@ -249,7 +251,7 @@ describe("hangAttributes", () => {
     expect(hangs.map((hang) => hang.error_metadata!.cause)).toEqual(["script", "script", "slow-frame", "rendering", "timer"]);
   });
 
-  it("shapes a timer-probe hang with no frames, grouped by route and duration", () => {
+  it("shapes a timer-probe hang with no frames, its cause and route in the metadata", () => {
     const attributes = hangAttributes(
       { detector: "timer-gap", kind: "blocked", startedAtMs: 1_000, blockedMs: 2_400, precisionMs: 1_000 },
       { route: "/feed", privacy: MASKED, position: null }

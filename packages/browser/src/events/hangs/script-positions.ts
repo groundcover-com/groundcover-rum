@@ -8,9 +8,11 @@ import type { LoafScript } from "./long-animation-frames";
  * Newer Chrome versions give the line and column. Others give only an offset
  * into the script's text, so the SDK reads the text (from the HTTP cache,
  * usually) and counts lines itself. It reads scripts from the page's own
- * origin, and from another origin (a CDN) only when the page itself loads a
- * script from there with CORS, as every module script is: a read the server
- * hasn't allowed would fail, and write a CORS error in the page's console. It
+ * origin, and a script from another origin (a CDN) only when the page loads
+ * that script with CORS, as every module script is: a read the server hasn't
+ * allowed would fail, and write a CORS error in the page's console. A script
+ * no element loads, such as a chunk a module imports, is read when the page
+ * loads a module from its origin. It
  * never reads the page itself, at the URL it loaded at or its current one (an
  * inline script's offset counts from its element, not the page). An HTML
  * answer is never read. A Content-Security-Policy whose `connect-src` leaves
@@ -63,9 +65,10 @@ export class ScriptPositions {
   // Origins a read was refused from (the network, the page's CSP, CORS) or
   // stalled on: no more from them on this page.
   private readonly blocked = new Set<string>();
-  // Other origins the page was seen loading a script from with CORS. They
-  // stay: a script element can be removed once it has run.
-  private readonly corsOrigins = new Set<string>();
+  // Whether each cross-origin script may be read, and when that was worked
+  // out. A yes stays: a script element can be removed once it has run. A no
+  // is asked again after a while: the element may not be there yet.
+  private readonly cors = new Map<string, { readable: boolean; at: number }>();
 
   constructor(private readonly fetch: typeof globalThis.fetch | null = pageFetch) {}
 
@@ -134,8 +137,8 @@ export class ScriptPositions {
       if (!script.sourceURL || !location) return null;
       const url = new URL(script.sourceURL, location.href);
       if (!/^https?:$/.test(url.protocol) || this.blocked.has(url.origin)) return null;
-      if (url.origin !== location.origin && !this.loadsWithCors(url.origin)) return null;
       url.hash = "";
+      if (url.origin !== location.origin && !this.loadsWithCors(url)) return null;
       const pages = [globalThis.performance?.getEntriesByType?.("navigation")[0]?.name, location.href];
       return pages.some((page) => page?.split("#")[0] === url.href) ? null : url.href;
     } catch {
@@ -143,30 +146,43 @@ export class ScriptPositions {
     }
   }
 
-  // Whether the page loads a script from this origin in a way that needs the
-  // server's CORS headers: a module script or a preloaded module, or a classic
-  // script with `crossorigin`. A script loaded without it says nothing about
-  // whether a read would be allowed.
-  private loadsWithCors(origin: string): boolean {
-    if (this.corsOrigins.has(origin)) return true;
+  // Whether the page loads this script in a way that needs the server's CORS
+  // headers, so a read is allowed too: as a module script or a preloaded
+  // module, or as a classic script with `crossorigin`. A classic script
+  // without it says nothing about whether a read would be allowed, even when
+  // other scripts of its origin are loaded with CORS. A script no element
+  // loads is a chunk some script imported: a module, when the page loads
+  // modules from its origin.
+  private loadsWithCors(url: URL): boolean {
+    const known = this.cors.get(url.href);
+    if (known && (known.readable || Date.now() - known.at < CORS_RECHECK_MS)) return known.readable;
     const elements = globalThis.document?.querySelectorAll?.<HTMLScriptElement | HTMLLinkElement>(
       'script[src], link[rel~="modulepreload"][href]'
     );
+    let own: boolean | null = null;
+    let originLoadsModules = false;
     for (const element of elements ?? []) {
-      const address = element instanceof HTMLLinkElement ? element.href : element.src;
-      const cors = element instanceof HTMLLinkElement || element.type === "module" || element.hasAttribute("crossorigin");
-      if (cors && originOf(address) === origin) {
-        this.corsOrigins.add(origin);
-        return true;
-      }
+      const isModule = element instanceof HTMLLinkElement || element.type === "module";
+      const address = addressOf(element instanceof HTMLLinkElement ? element.href : element.src);
+      if (address?.origin !== url.origin) continue;
+      if (isModule) originLoadsModules = true;
+      if (address.href === url.href) own = own || isModule || element.hasAttribute("crossorigin");
     }
-    return false;
+    const readable = own ?? originLoadsModules;
+    this.cors.set(url.href, { readable, at: Date.now() });
+    return readable;
   }
 }
 
-function originOf(address: string): string | null {
+// How long a script found unreadable stays so before the page is looked at again.
+const CORS_RECHECK_MS = 5_000;
+
+// A script's address without its fragment, as `readableUrl` compares it.
+function addressOf(address: string): URL | null {
   try {
-    return new URL(address).origin;
+    const url = new URL(address);
+    url.hash = "";
+    return url;
   } catch {
     return null;
   }
