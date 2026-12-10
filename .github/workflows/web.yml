@@ -20,11 +20,19 @@ name: Web CI
 #
 # `push` is unfiltered for a different reason: main always gets a full-suite
 # signal after merge, whatever the merge commit happened to touch.
+#
+# A draft PR gets the unit suite only. The Playwright shards (and the report
+# behind them) wait until the PR is ready for review. Leaving draft starts a run
+# of its own (`ready_for_review`), and going back to draft does too
+# (`converted_to_draft`), which cancels an e2e run still in flight (see
+# `concurrency`). The gate takes the skipped jobs as a pass, and a draft can't
+# merge.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
 
 # Least privilege: the default for every job is read-only source access and
 # nothing else. `pull-requests: read` is granted to the `changes` job alone.
@@ -175,7 +183,8 @@ jobs:
   e2e:
     name: E2E — Web (shard ${{ matrix.shard }}/3)
     needs: changes
-    if: ${{ needs.changes.outputs.web == 'true' }}
+    # And not on a draft PR (see the header).
+    if: ${{ needs.changes.outputs.web == 'true' && !github.event.pull_request.draft }}
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 20
     # Inside Microsoft's Playwright image, which ships all three browsers AND

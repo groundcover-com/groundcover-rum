@@ -186,6 +186,10 @@ first. Android boots an API 34 `x86_64` `pixel_6` emulator from a cached snapsho
 runner with KVM. RN caches the built `.app` and APK keyed on the native sources, so a JS- or
 spec-only change reuses the binary.
 
+A draft PR runs none of this: the suite (and the app builds that only feed it) starts when the PR
+is marked ready for review. To run it on a draft, trigger the lane by hand on the branch
+(Actions → the lane → Run workflow).
+
 The engine's UIKit-facing files are not unit-tested (see
 [`packages/core/NATIVE_TESTING.md`](../../../packages/core/NATIVE_TESTING.md)); this suite is the
 only coverage they have.

@@ -14,11 +14,18 @@ name: Native iOS CI
 #
 # Android has a workflow of its own (native-android.yml), so an iOS-only change never waits
 # on emulators and an Android-only change spends no macOS minutes.
+#
+# A draft PR gets `swift` only (lint, unit tests, package build). The playground build and the
+# e2e shards behind it wait until the PR is ready for review: they are four of the lane's five
+# macOS runners. Leaving draft starts a run of its own (`ready_for_review`), and going back to
+# draft does too (`converted_to_draft`), which cancels a device run still in flight (see
+# `concurrency`). The gate takes the skipped jobs as a pass, and a draft can't merge.
 on:
   push:
     branches: [main]
   # No `paths:` on either trigger, on purpose — see the header.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
 
 # Least privilege; `pull-requests: read` goes to the `changes` job alone.
@@ -177,7 +184,8 @@ jobs:
   ios-app:
     name: Playground + locator contract (iOS)
     needs: changes
-    if: ${{ needs.changes.outputs.ios == 'true' }}
+    # And not on a draft PR (see the header).
+    if: ${{ needs.changes.outputs.ios == 'true' && !github.event.pull_request.draft }}
     runs-on: blacksmith-12vcpu-macos-latest
     timeout-minutes: 45
     steps:

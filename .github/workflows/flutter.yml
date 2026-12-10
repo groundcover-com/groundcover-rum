@@ -18,14 +18,22 @@ name: Flutter CI
 # every other test has to pass (tests/e2e/mobile/README.md). A test that a
 # feature in progress can't pass carries a pending mark; the lint job fails on any
 # mark left once the PR is out of draft, so nothing merges on one.
+#
+# A draft PR gets the cheap half only: changes, lint, unit, the Kotlin engine
+# tests and the e2e typecheck. The device half (`ios-app`, `ios-pods` and
+# `android-app`, so every e2e shard behind them) waits until the PR is ready for
+# review, since it is the macOS runners and the emulators that cost. The gate
+# takes the skipped jobs as a pass, and a draft can't merge.
 on:
   push:
     branches: [main]
   # No `paths:` on either trigger, on purpose — see the header.
-  # The default activity types, plus ready_for_review: leaving draft is what
-  # turns the pending-marks check in `lint` on, so it has to start a run.
+  # The default activity types, plus two. ready_for_review: leaving draft turns
+  # on the pending-marks check in `lint` and the device half, so it has to start
+  # a run. converted_to_draft: going back to draft starts a run that cancels a
+  # device run still in flight (see `concurrency`).
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
 
 # Least privilege; `pull-requests: read` goes to the `changes` job alone.
@@ -279,6 +287,9 @@ jobs:
     name: iOS app + engine tests (once)
     # macOS runners are costly; lint first, as in the RN lane.
     needs: lint
+    # Not on a draft PR (see the header). Its Swift engine tests still run on a
+    # draft that changes the engine: Native iOS CI's `swift` job runs them.
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: blacksmith-12vcpu-macos-latest
     timeout-minutes: 45
     steps:
@@ -329,7 +340,8 @@ jobs:
   ios-pods:
     name: iOS app via CocoaPods (build only)
     needs: [changes, lint]
-    if: ${{ needs.changes.outputs.ios-native == 'true' }}
+    # And not on a draft PR (see the header).
+    if: ${{ needs.changes.outputs.ios-native == 'true' && !github.event.pull_request.draft }}
     runs-on: blacksmith-12vcpu-macos-latest
     timeout-minutes: 45
     steps:
@@ -446,6 +458,8 @@ jobs:
   android-app:
     name: Android apk (once)
     needs: lint
+    # Not on a draft PR (see the header).
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: blacksmith-16vcpu-ubuntu-2204
     timeout-minutes: 40
     steps:
