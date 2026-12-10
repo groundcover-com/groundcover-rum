@@ -14,11 +14,18 @@ name: Native Android CI
 #
 # iOS has a workflow of its own (native-ios.yml), so an Android-only change spends no macOS
 # minutes and an iOS-only change never waits on emulators.
+#
+# A draft PR gets everything but the e2e shards: they wait until the PR is ready for review,
+# since it is the emulators that cost. Leaving draft starts a run of its own
+# (`ready_for_review`), and going back to draft does too (`converted_to_draft`), which cancels
+# an e2e run still in flight (see `concurrency`). The gate takes the skipped jobs as a pass,
+# and a draft can't merge.
 on:
   push:
     branches: [main]
   # No `paths:` on either trigger, on purpose — see the header.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
 
 # Least privilege; `pull-requests: read` goes to the `changes` job alone.
@@ -176,6 +183,8 @@ jobs:
   e2e-android:
     name: E2E — Android Emulator (shard ${{ matrix.shard }}/3)
     needs: [library, engine-unit, android-app]
+    # Not on a draft PR (see the header).
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

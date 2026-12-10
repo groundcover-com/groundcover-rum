@@ -14,12 +14,21 @@ name: React Native CI
 # starts, the `changes` job decides whether the lane's work runs, for pull
 # requests and pushes alike, and `gate` always reports: a job skipped by its
 # `if:` reports success, which satisfies a required check.
+#
+# A draft PR gets the cheap half only: changes, lint, unit and the Kotlin engine
+# tests. The device half (`ios-app` and `android-app`, so every e2e shard behind
+# them) waits until the PR is ready for review, since it is the macOS runners and
+# the emulators that cost. Leaving draft starts a run of its own
+# (`ready_for_review`), and going back to draft does too (`converted_to_draft`),
+# which cancels a device run still in flight (see `concurrency`). The gate takes
+# the skipped jobs as a pass, and a draft can't merge.
 on:
   push:
     branches: [main]
   # No `paths:` on either trigger, on purpose — see the header. The lane's paths
   # are the `changes` job's filter.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
 
 # Least privilege: these jobs only read the repo (build + test on a booted
@@ -333,6 +342,9 @@ jobs:
     # Behind lint, like every other lane: macOS runners are costly and there is
     # no sense paying for one to discover an eslint error.
     needs: lint
+    # Not on a draft PR (see the header). Its Swift engine tests still run on a
+    # draft that changes the engine: Native iOS CI's `swift` job runs them.
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: blacksmith-12vcpu-macos-latest
     timeout-minutes: 45
     outputs:
@@ -832,6 +844,8 @@ jobs:
   android-app:
     name: Android apk (once)
     needs: lint
+    # Not on a draft PR (see the header).
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: blacksmith-16vcpu-ubuntu-2204
     timeout-minutes: 40
     outputs:
