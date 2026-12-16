@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi, MockedFunction } from 'vitest';
-import { AsyncEncoder, BatchSender, Transporter } from './transporter';
+import { AsyncEncoder, BatchSender, MAX_BATCH_BYTES, Transporter } from './transporter';
 import { Logger } from '../common/logger';
 import { ConfigManager } from '../config/config-manager';
 import { Batch } from '../events/types';
@@ -366,6 +366,34 @@ describe('Transporter', () => {
         'https://test-endpoint.com/json/rum',
         expect.objectContaining({ method: 'POST', body: mockCompressedData }),
       );
+    });
+
+    describe('a batch over MAX_BATCH_BYTES of JSON', () => {
+      // 4M two-byte characters: 8 MB of UTF-8 in a 4M-character string.
+      const bigEvent = (id: string) => ({ ...testBatch.events[0]!, id, attributes: { blob: 'é'.repeat(4_000_000) } });
+      const sentBodies = () => mockedStrToU8.mock.calls.map(([json]) => realStrToU8(json).length);
+
+      it('is split into requests that each fit, measured in UTF-8 bytes', async () => {
+        await transporter.send({ ...testBatch, events: ['1', '2', '3'].map(bigEvent) });
+
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+        expect(sentBodies().every(bytes => bytes <= MAX_BATCH_BYTES)).toBe(true);
+      });
+
+      it('drops a single event that is over it alone and sends the rest', async () => {
+        const huge = { ...testBatch.events[0]!, id: 'huge', attributes: { blob: 'a'.repeat(MAX_BATCH_BYTES) } };
+
+        await transporter.send({ ...testBatch, events: [huge, ...testBatch.events] });
+
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(mockedStrToU8).toHaveBeenCalledWith(testBatchJSON);
+      });
+
+      it('dispatches every part of a lifecycle send before returning', () => {
+        void transporter.send({ ...testBatch, events: ['1', '2', '3'].map(bigEvent) }, { lifecycle: true });
+
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+      });
     });
   });
 

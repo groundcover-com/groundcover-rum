@@ -3,6 +3,9 @@ import { Batch } from "../events/types";
 import { Logger } from "../common/logger";
 import { safeWarn } from "../common/safe-warn";
 import { gzipSync, strToU8 } from "fflate";
+import { utf8ByteLength } from "../events/network/body";
+
+export const MAX_BATCH_BYTES = 20 * 1024 * 1024;
 
 export interface EncodedPayload {
   data: Uint8Array;
@@ -138,6 +141,18 @@ export class Transporter {
       }
 
       const stringifiedData = JSON.stringify(batch);
+      // The collector refuses a body over 20 MiB decoded (413), losing the whole batch: halve it until
+      // each part fits, and drop an event too big alone. UTF-8 is at most 3 bytes a character.
+      if (stringifiedData.length * 3 > MAX_BATCH_BYTES && utf8ByteLength(stringifiedData) > MAX_BATCH_BYTES) {
+        const half = Math.ceil(batch.events.length / 2);
+        if (half === batch.events.length) {
+          this.logger.log("Dropping an event too large to send:", batch.events[0]?.type, { groundcoverIgnore: true });
+          return;
+        }
+        await Promise.all([batch.events.slice(0, half), batch.events.slice(half)].map(events =>
+          this.send({ ...batch, events }, { lifecycle })));
+        return;
+      }
       const enableCompression = !!config?.options?.transport?.compression;
       const { data: finalData, isCompressed } = lifecycle
         ? encodeInline(stringifiedData, enableCompression)
