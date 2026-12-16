@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi, MockedFunction } from 'vitest';
-import { AsyncEncoder, BatchSender, MAX_BATCH_BYTES, Transporter } from './transporter';
+import { AsyncEncoder, BatchSender, Transporter } from './transporter';
+import { MAX_BATCH_BYTES } from '../config/constants';
 import { Logger } from '../common/logger';
 import { ConfigManager } from '../config/config-manager';
 import { Batch } from '../events/types';

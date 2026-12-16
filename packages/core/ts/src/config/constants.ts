@@ -4,6 +4,9 @@ export const DEFAULT_SESSION_MAX_DURATION_MS = 4 * 60 * 60 * 1000;
 export const MIN_SESSION_MAX_DURATION_MS = 60 * 1000;
 export const MAX_SESSION_MAX_DURATION_MS = 8 * 60 * 60 * 1000;
 
+// The ingestor's /json/rum limit: a batch with more JSON than this is refused whole (413).
+export const MAX_BATCH_BYTES = 20 * 1024 * 1024;
+
 // One idle window, two consumers: platform idle policies key off it (e.g.
 // pausing a recording after this much input silence), and the lazy gap check
 // rotates the session when user activity resumes after a gap this long.

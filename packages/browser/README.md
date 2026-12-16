@@ -174,7 +174,7 @@ Batching and delivery of outgoing events.
 | `batchTimeout` | `number` | `10000` | Max ms a batch waits before flushing regardless of size. |
 | `compression` | `boolean` | `true` | Gzip-compress batches (offloaded to the Web Worker when available). |
 
-A batch whose JSON is over 20 MiB before compression, the most the intake accepts, is split into several requests; an event over 20 MiB on its own is dropped.
+A batch with more JSON than the intake accepts (20 MiB before compression) is split into several requests; an event over that limit on its own is dropped.
 
 ### `options.errors`
 
