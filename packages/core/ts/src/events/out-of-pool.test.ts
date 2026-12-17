@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfigManager } from "../config/config-manager";
 import type { BaseEvent } from "./types";
 import { applyHooksOutsidePool, sendConfirmed } from "./out-of-pool";
+import { MAX_BATCH_BYTES } from "../config/constants";
 
 const crash = (): BaseEvent =>
   ({ type: "exception", timestamp: 1, attributes: { error_type: "PageCrash" } }) as unknown as BaseEvent;
@@ -101,6 +102,14 @@ describe("sendConfirmed", () => {
         batch,
       })
     ).resolves.toBe(false);
+  });
+
+  it("is false when any part of a batch split over MAX_BATCH_BYTES is refused", async () => {
+    const big = () => ({ ...crash(), attributes: { blob: "a".repeat(MAX_BATCH_BYTES / 2 + 1) } }) as unknown as BaseEvent;
+    const sendBatch = vi.fn().mockResolvedValueOnce({ ok: false, status: 503 }).mockResolvedValueOnce({ ok: true });
+    const split = { sessionAttributes: { session_id: "dead" }, events: [big(), big()] } as never;
+    await expect(sendConfirmed({ config: config(), sendBatch, batch: split })).resolves.toBe(false);
+    expect(sendBatch).toHaveBeenCalledTimes(2);
   });
 
   it("is false at once when nothing was sent: no API key", async () => {
