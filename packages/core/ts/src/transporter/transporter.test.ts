@@ -395,6 +395,21 @@ describe('Transporter', () => {
 
         expect(mockFetch).toHaveBeenCalledTimes(2);
       });
+
+      it('sends every part to the destination read when the batch was sent', () => {
+        mockFetch.mockImplementationOnce(async () => {
+          mockConfigManager.getConfig.mockReturnValue({ ...defaultConfig, apiKey: 'other-key', getEndpoint: () => 'https://other.com' });
+          return { ok: true };
+        });
+
+        void transporter.send({ ...testBatch, events: ['1', '2', '3'].map(bigEvent) }, { lifecycle: true });
+
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+        for (const [endpoint, request] of mockFetch.mock.calls) {
+          expect(endpoint).toBe('https://test-endpoint.com/json/rum');
+          expect(request.headers.apikey).toBe('test-api-key');
+        }
+      });
     });
   });
 
