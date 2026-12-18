@@ -369,6 +369,8 @@ Batching and delivery of outgoing event batches.
 | `batchTimeout` | `number` | `10000` | Max ms a batch waits before flushing regardless of size. |
 | `compression` | `boolean` | `true` | Gzip-compress outgoing batches. |
 
+A batch with more JSON than the intake accepts (20 MiB before compression) is split into several requests; an event over that limit on its own is dropped.
+
 > **RN gzip caveat:** some RN networking stacks (OkHttp) strip the request
 > `Content-Encoding` header, so a gzipped batch can reach the intake unlabeled and
 > fail to decode. If you see decode failures, set `transport: { compression: false }`

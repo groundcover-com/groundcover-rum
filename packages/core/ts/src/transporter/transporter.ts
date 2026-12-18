@@ -3,6 +3,8 @@ import { Batch } from "../events/types";
 import { Logger } from "../common/logger";
 import { safeWarn } from "../common/safe-warn";
 import { gzipSync, strToU8 } from "fflate";
+import { utf8ByteLength } from "../events/network/body";
+import { MAX_BATCH_BYTES } from "../config/constants";
 
 export interface EncodedPayload {
   data: Uint8Array;
@@ -137,28 +139,29 @@ export class Transporter {
         return;
       }
 
-      const stringifiedData = JSON.stringify(batch);
       const enableCompression = !!config?.options?.transport?.compression;
-      const { data: finalData, isCompressed } = lifecycle
-        ? encodeInline(stringifiedData, enableCompression)
-        : await this.compressAsync(stringifiedData, enableCompression);
+      for (const stringifiedData of this.fit(batch)) {
+        const { data: finalData, isCompressed } = lifecycle
+          ? encodeInline(stringifiedData, enableCompression)
+          : await this.compressAsync(stringifiedData, enableCompression);
 
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        apikey: apiKey,
-        "Content-Encoding": isCompressed ? "gzip" : "",
-      };
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          apikey: apiKey,
+          "Content-Encoding": isCompressed ? "gzip" : "",
+        };
 
-      const request: BatchRequest = { method: "POST", headers, body: finalData };
-      // The third argument only on the lifecycle path (as flush() passes
-      // { lifecycle } here): an ordinary send reaches the sender as it always has.
-      (lifecycle
-        ? this.sendBatch(endpoint, request, { lifecycle: true })
-        : this.sendBatch(endpoint, request))
-        .then(response => this.warnIfKeyRefused(response, endpoint))
-        .catch(error => {
-          this.logger.log("Network error while sending batch:", error, { groundcoverIgnore: true });
-        });
+        const request: BatchRequest = { method: "POST", headers, body: finalData };
+        // The third argument only on the lifecycle path (as flush() passes
+        // { lifecycle } here): an ordinary send reaches the sender as it always has.
+        (lifecycle
+          ? this.sendBatch(endpoint, request, { lifecycle: true })
+          : this.sendBatch(endpoint, request))
+          .then(response => this.warnIfKeyRefused(response, endpoint))
+          .catch(error => {
+            this.logger.log("Network error while sending batch:", error, { groundcoverIgnore: true });
+          });
+      }
     } catch (error) {
       // Optional-chained like the try path above: this handler runs inside an
       // async fn, so a second throw here would surface as an unhandled
@@ -169,6 +172,18 @@ export class Transporter {
         });
       }
     }
+  }
+
+  // The batch's JSON, halved until each part fits MAX_BATCH_BYTES; an event over it alone is dropped.
+  private fit<TType extends string>(batch: Batch<TType>): string[] {
+    const json = JSON.stringify(batch);
+    if (utf8ByteLength(json) <= MAX_BATCH_BYTES) return [json];
+    if (batch.events.length < 2) {
+      this.logger.log("Dropping an event too large to send:", batch.events[0]?.type, { groundcoverIgnore: true });
+      return [];
+    }
+    const half = Math.ceil(batch.events.length / 2);
+    return [batch.events.slice(0, half), batch.events.slice(half)].flatMap(events => this.fit({ ...batch, events }));
   }
 
   // A 401 or 403 means the endpoint refuses the apiKey or dsn, so every batch

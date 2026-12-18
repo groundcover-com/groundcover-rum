@@ -50,7 +50,8 @@ export function applyHooksOutsidePool<TEvent extends BaseEvent>(
 }
 
 /**
- * Sends one batch and resolves whether the collector accepted it: a 2xx.
+ * Sends one batch and resolves whether the collector accepted it: a 2xx for
+ * every request it was split into.
  * False when nothing was sent (no config, no API key), on a network error, or
  * on any other status. The transporter is fire-and-forget and counts any
  * answer as sent, so the sender is watched here instead.
@@ -60,18 +61,18 @@ export async function sendConfirmed<TType extends string>(args: {
   sendBatch: BatchSender;
   batch: Batch<TType>;
 }): Promise<boolean> {
-  let outcome = null as Promise<boolean> | null;
+  const outcomes: Promise<boolean>[] = [];
   const transporter = new Transporter({
     config: args.config,
     sendBatch: (endpoint, request) => {
       const sent = args.sendBatch(endpoint, request);
-      outcome = sent.then(
+      outcomes.push(sent.then(
         (response) => (response as { ok?: unknown } | null | undefined)?.ok === true,
         () => false
-      );
+      ));
       return sent;
     },
   });
   await transporter.send(args.batch);
-  return outcome ?? false;
+  return outcomes.length > 0 && (await Promise.all(outcomes)).every(Boolean);
 }
