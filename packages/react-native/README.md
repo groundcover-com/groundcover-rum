@@ -300,7 +300,27 @@ options: {
     return true;
   },
   enrichEvent: (event) => {
-    event.attributes.screen.name; // `screen` is the one block that stays nested + typed
+    const { attributes } = event;
+
+    // 1. Add custom context to every event
+    // Replace these sample values with your app's in-memory state.
+    attributes["user.plan"] = "pro";
+    attributes["experiment.checkout"] = "variant-b";
+
+    // 2. Hide the bodies of a sensitive request
+    if (
+      event.type === "network" &&
+      String(attributes["http.path"]).startsWith("/api/payments")
+    ) {
+      attributes["gc.request.body"] = "[REDACTED]";
+      attributes["gc.response.body"] = "[REDACTED]";
+    }
+
+    // 3. Scrub a field from your own custom events
+    if (event.type === "custom" && attributes["custom_event_attributes.email"]) {
+      attributes["custom_event_attributes.email"] = "[REDACTED]";
+    }
+
     return event;
   },
 }
