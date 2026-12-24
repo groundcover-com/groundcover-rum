@@ -135,7 +135,61 @@ groundcover.init({
 | `hangThresholdMs` | `number` | `2000` | From `2.5.0`. How long the main thread must be blocked, or a frame late to be drawn, before an `AppHang` is sent, in ms (250–60000; anything else falls back to 2000 with a warning). Values under 1000 act as 1000 in Safari and Firefox. Read at `init()`: `updateConfig` doesn't change it. See [Hangs](#hangs-apphang). |
 | `sessionMaxDuration` | `number` | `4h` | Target max session length in ms (1 min – 8 h). See [session lifecycle](#session-lifecycle). |
 | `beforeSend` | `(event) => boolean` | — | Drop gate — return `false` to discard an event. Runs after redaction/enrichment; see [event lifecycle](#architecture). |
-| `enrichEvent` | `(event) => event` | — | Mutate/replace an event before batching. Runs right after `beforeSend`; see [event lifecycle](#architecture). |
+| `enrichEvent` | `(event) => event` | — | Mutate or replace an event after `beforeSend` and before batching. See [Adding custom context](#adding-custom-context). |
+
+#### Adding custom context
+
+Use `options.enrichEvent` to add context to every event and redact specific
+fields before the SDK sends them.
+
+```ts
+import groundcover from '@groundcover/browser';
+
+groundcover.init({
+  apiKey: '<RUM_INGESTION_KEY>',
+  dsn: 'https://example.platform.grcv.io',
+  cluster: 'my-cluster',
+  appId: 'my-web-app',
+
+  options: {
+    enrichEvent: (event) => {
+      // At runtime the attributes are flat, dot-separated keys
+      const attributes = event.attributes as Record<string, unknown>;
+
+      // 1. Add your own context to every event
+      attributes['app.version'] = '1.4.2';
+      try {
+        attributes['user.plan'] = localStorage.getItem('plan') ?? 'free';
+      } catch {
+        // The browser may block access to localStorage.
+        attributes['user.plan'] = 'free';
+      }
+
+      // 2. Hide the bodies of a sensitive request
+      if (
+        event.type === 'network' &&
+        String(attributes['http.path']).startsWith('/api/payments')
+      ) {
+        attributes['gc.request.body'] = '[REDACTED]';
+        attributes['gc.response.body'] = '[REDACTED]';
+      }
+
+      // 3. Scrub a field from your own custom events
+      if (event.type === 'custom' && attributes['custom_event_attributes.email']) {
+        attributes['custom_event_attributes.email'] = '[REDACTED]';
+      }
+
+      return event; // always return the event
+    },
+  },
+});
+```
+
+The SDK runs `enrichEvent` after privacy masking, so only add values that are safe to send.
+
+If the hook throws, the SDK drops the event unless it's a `PageCrash`. The SDK
+reports page crashes from a later page load and sends the original crash report
+if enrichment fails.
 
 ### `options.privacy`
 
