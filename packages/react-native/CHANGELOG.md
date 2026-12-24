@@ -4,6 +4,19 @@ All notable changes to `@groundcover/react-native` are documented here. This pro
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.0.1-rc.13] — 2026-12-24
+
+### Added
+
+- The README now shows how to use `options.enrichEvent` to add custom attributes and redact
+  sensitive fields before sending events.
+
+### Fixed
+
+- **A batch over the intake's limit is split instead of lost.** The SDK splits batches larger
+  than 20 MiB of uncompressed JSON into smaller requests. If a single event exceeds the limit,
+  the SDK drops only that event and sends the rest of the batch.
+
 ## [0.0.1-rc.12] — 2026-12-01
 
 ### Added

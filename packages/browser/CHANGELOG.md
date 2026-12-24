@@ -4,6 +4,13 @@ All notable changes to `@groundcover/browser` are documented here. This project 
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [2.5.1] — 2026-12-24
+
+### Added
+
+- The README now shows how to use `options.enrichEvent` to add custom attributes and redact
+  sensitive fields before sending events.
+
 ## [2.5.0] — 2026-12-21
 
 Main-thread hangs and page crashes are now reported, and `INP` says what made an interaction slow;
