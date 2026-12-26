@@ -68,7 +68,7 @@ describe("WorkerClient", () => {
     URL.revokeObjectURL = vi.fn();
     // Fresh singleton each test.
     const { WorkerClient } = await import("./worker-client");
-    WorkerClient.__resetForTests();
+    WorkerClient.terminateIfExists();
   });
 
   afterEach(() => {
@@ -256,12 +256,21 @@ describe("WorkerClient", () => {
     expect(client.isAvailable).toBe(true);
   });
 
-  it("terminate() drops the singleton so getInstance() spawns fresh next time", async () => {
+  it("terminateIfExists() leaves an unused worker uninitialized", async () => {
+    const { WorkerClient } = await import("./worker-client");
+    WorkerClient.terminateIfExists();
+
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(StubWorker.instances).toHaveLength(0);
+  });
+
+  it("terminateIfExists() stops the worker and lets the next getInstance() spawn a fresh one", async () => {
     const { WorkerClient } = await import("./worker-client");
     const first = WorkerClient.getInstance();
     expect(first.isAvailable).toBe(true);
 
-    first.terminate();
+    WorkerClient.terminateIfExists();
+    expect(StubWorker.instances[0]!.terminated).toBe(true);
 
     const second = WorkerClient.getInstance();
     expect(second).not.toBe(first);
@@ -289,7 +298,6 @@ describe("WorkerClient", () => {
     } as unknown as typeof Worker;
 
     const { WorkerClient } = await import("./worker-client");
-    WorkerClient.__resetForTests();
     const client = WorkerClient.getInstance();
 
     expect(client.isAvailable).toBe(false);
@@ -301,7 +309,6 @@ describe("WorkerClient", () => {
     } as unknown as typeof Worker;
 
     const { WorkerClient } = await import("./worker-client");
-    WorkerClient.__resetForTests();
     WorkerClient.getInstance();
 
     // createObjectURL ran before the throw — revokeObjectURL must run in the
@@ -340,7 +347,6 @@ describe("WorkerClient (empty worker source)", () => {
     vi.resetModules();
     vi.doMock("./worker-source", () => ({ WORKER_SOURCE: "" }));
     const { WorkerClient } = await import("./worker-client");
-    WorkerClient.__resetForTests();
     const client = WorkerClient.getInstance();
 
     expect(client.isAvailable).toBe(false);

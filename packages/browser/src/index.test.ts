@@ -58,6 +58,18 @@ describe("SDK public API (index.ts)", () => {
       expect(w.groundcover).toBeDefined();
       expect(typeof w.groundcover?.init).toBe("function");
     });
+
+    it("starts replay synchronously on the first explicit call", async () => {
+      const { SessionReplayListener } = await import("./events/listeners/session-replay-listener");
+      const initialize = vi
+        .spyOn(SessionReplayListener.prototype, "initialize")
+        .mockImplementation(() => {});
+
+      sdk.init({ appId: "test-app" });
+      expect(initialize).not.toHaveBeenCalled();
+      sdk.startReplayRecording();
+      expect(initialize).toHaveBeenCalledOnce();
+    });
   });
 
   describe("pre-init: every public method is a safe no-op", () => {

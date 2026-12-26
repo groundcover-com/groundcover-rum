@@ -138,7 +138,14 @@ export default class PlaygroundPage {
   }
 
   async startSessionReplay() {
-    await this.page.getByRole('button', { name: 'Start Recording' }).click();
+    // The button reflects the request immediately. Wait for the recorder to
+    // take its initial snapshot before a test starts editing the page.
+    await Promise.all([
+      this.page.waitForEvent('console', (message) =>
+        message.text().includes('[instrumentation-manager] started replay recording')
+      ),
+      this.page.getByRole('button', { name: 'Start Recording' }).click(),
+    ]);
   }
 
   async stopSessionReplay() {

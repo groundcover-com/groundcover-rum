@@ -1,4 +1,4 @@
-import { record } from "rrweb";
+import { record } from "@rrweb/record";
 import { pack } from "@rrweb/packer";
 import { Logger } from "@groundcover/rum-core/common/logger";
 import { handleError } from "@groundcover/rum-core/common/error-handler";

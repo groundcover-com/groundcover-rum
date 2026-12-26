@@ -45,12 +45,8 @@ export class WorkerClient {
     return WorkerClient.instance;
   }
 
-  // Test seam — drop and recreate the singleton.
-  static __resetForTests(): void {
-    if (WorkerClient.instance) {
-      WorkerClient.instance.terminate();
-    }
-    WorkerClient.instance = null;
+  static terminateIfExists(): void {
+    WorkerClient.instance?.terminate();
   }
 
   // Try op on the worker, fall back to inline on any failure / no worker.

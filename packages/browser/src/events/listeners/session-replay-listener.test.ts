@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { record } from "rrweb";
+import { record } from "@rrweb/record";
 import { pack } from "@rrweb/packer";
 import { SessionReplayListener } from "./session-replay-listener";
 import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
@@ -11,7 +11,7 @@ let mockEmitCallback: ((event: unknown, isCheckout?: boolean) => void) | null =
   null;
 const mockStopFn = vi.fn();
 
-vi.mock("rrweb", () => ({
+vi.mock("@rrweb/record", () => ({
   record: vi.fn((options: { emit: typeof mockEmitCallback }) => {
     mockEmitCallback = options.emit;
     return mockStopFn;

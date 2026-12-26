@@ -11,6 +11,10 @@ import { EventsPool, type FlushGate } from "@groundcover/rum-core/events/events-
 import type { BaseEvent } from "@groundcover/rum-core/events/types";
 import { EventEnricher } from "@groundcover/rum-core/events/event-enricher";
 import { HangsListener } from "./listeners/hangs-listener";
+import * as replay from "./listeners/session-replay-listener";
+import { registerReplay } from "./replay-source";
+
+registerReplay(replay);
 
 // This file covers the BROWSER-side policy: replay start/stop/pause/revival,
 // listener wiring, manual-event delegation, and instrument/uninstrument
@@ -23,7 +27,7 @@ let mockEmitCallback: ((event: string, isCheckout?: boolean) => void) | null =
   null;
 const mockRecordStopFn = vi.fn();
 
-vi.mock("rrweb", () => ({
+vi.mock("@rrweb/record", () => ({
   record: vi.fn((options: { emit: typeof mockEmitCallback }) => {
     mockEmitCallback = options.emit;
     return mockRecordStopFn;

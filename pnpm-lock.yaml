@@ -210,15 +210,12 @@ importers:
       '@rrweb/packer':
         specifier: 2.1.0
         version: 2.1.0
+      '@rrweb/record':
+        specifier: 2.1.0
+        version: 2.1.0
       error-stack-parser:
         specifier: 2.1.4
         version: 2.1.4
-      fflate:
-        specifier: 0.8.3
-        version: 0.8.3
-      rrweb:
-        specifier: 2.1.0
-        version: 2.1.0
     devDependencies:
       '@eslint/js':
         specifier: ^9.19.0
@@ -238,6 +235,9 @@ importers:
       eslint:
         specifier: ^9.39.5
         version: 9.39.5(jiti@2.4.2)
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
       globals:
         specifier: ^15.14.0
         version: 15.15.0
@@ -2309,6 +2309,9 @@ packages:
 
   '@rrweb/packer@2.1.0':
     resolution: {integrity: sha512-M3Di2TuUN2xqgwK6OiLgikB0ebU1Wxx6iXMoSiDVhDZRgyc6euL5JQs3GclJOuYstDx+8jjbZ12hTcQe+Ai8WQ==}
+
+  '@rrweb/record@2.1.0':
+    resolution: {integrity: sha512-jnbpYQED6QdKn1MuEoqJyILkYhuWDhb3kzA/l1i+Di5sfP7apf3HvrlVIMoyZgATMlk2if65BUUrc5R+vabCjQ==}
 
   '@rrweb/types@2.1.0':
     resolution: {integrity: sha512-svOHkcuukP6rIjz2umwVsS7uYct+2h0N97+bg+8IJYKIUj5+YjwIvqx5y9NILFKPIu3yk+Mb+KDFfJ8RV+4JlA==}
@@ -8639,6 +8642,12 @@ snapshots:
     dependencies:
       '@rrweb/types': 2.1.0
       fflate: 0.4.9
+
+  '@rrweb/record@2.1.0':
+    dependencies:
+      '@rrweb/types': 2.1.0
+      '@rrweb/utils': 2.1.0
+      rrweb: 2.1.0
 
   '@rrweb/types@2.1.0': {}
 

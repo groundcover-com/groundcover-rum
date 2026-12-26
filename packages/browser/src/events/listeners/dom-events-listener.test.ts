@@ -1,3 +1,4 @@
+import { matchesExactlyOne } from "@/common/match-count";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { DomEventsListener } from "./dom-events-listener";
 import { ConfigManager } from "@groundcover/rum-core/config/config-manager";
@@ -20,6 +21,8 @@ const createListener = (configManager: ConfigManager = createConfigManager()) =>
     eventsPool: { addEvent: vi.fn() } as unknown as EventsPool,
     enricher: new EventEnricher(),
   });
+
+vi.mock("@/common/match-count", { spy: true });
 
 describe("dom-events-listener", () => {
   let container: HTMLElement;
@@ -184,9 +187,7 @@ describe("dom-events-listener", () => {
     // stand in for the browser's uniqueness lookup, which in their fixtures
     // matches only the target, and stay about the escaping itself.
     const selectorAsInBrowser = (target: Element) => {
-      const lookup = vi
-        .spyOn(document.body, "querySelectorAll")
-        .mockReturnValue([target] as unknown as NodeListOf<Element>);
+      const lookup = vi.mocked(matchesExactlyOne).mockReturnValue(true);
       try {
         return listener.generateSelector(target);
       } finally {

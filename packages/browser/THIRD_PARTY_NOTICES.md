@@ -4,14 +4,14 @@
 
 The bundles in `dist/` contain code from the open-source projects below, whose notices follow:
 the session-replay compression worker, inlined in `dist/`, contains `fflate` and `@rrweb/packer`,
-and the SDK's own bundles contain `web-vitals`.
+and the SDK's own bundles contain `fflate` and `web-vitals`.
 
-The package's npm dependencies (`rrweb`, `@rrweb/packer`, `fflate` and `error-stack-parser`) are
+The package's npm dependencies (`@rrweb/record`, `@rrweb/packer` and `error-stack-parser`) are
 installed alongside it under their own licenses and are not covered here.
 
 ## fflate
 
-<https://github.com/101arrowz/fflate>. The worker calls it directly (0.8), and `@rrweb/packer`
+<https://github.com/101arrowz/fflate>. The SDK and its worker call it directly (0.8), and `@rrweb/packer`
 carries its own copy (0.4). The two releases carry the same license, with copyright years 2023
 and 2020 respectively.
 

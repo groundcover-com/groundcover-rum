@@ -23,6 +23,10 @@
 > event may be flushed under the OLD id without first performing the rotation.
 
 ### Replay state
+- **loading (slim only)** — the first explicit start requests the recorder. Repeated calls share
+  the download. Stop or teardown clears `replayDesired`. When loading completes, a
+  still-requested start checks for a stale session and uses the current privacy settings.
+  After a load failure, only an explicit start retries. The default import bundles the recorder.
 - **recording** — rrweb actively capturing; `replayDesired = true` and user present.
 - **paused-by-idle** — rrweb stopped because the 30-min idle pause fired; `replayDesired`
   remains **true**. Resumes when presence returns.
@@ -34,10 +38,10 @@
 
 ### Derived rule
 ```
-recordingActive  ==  replayDesired  AND  userPresent
+recordingActive  ==  recorderLoaded  AND  replayDesired  AND  userPresent
 ```
-`replayDesired` is mutated **only** by the public API (`startReplayRecording` → true,
-`stopReplayRecording` → false). The idle pause never touches `replayDesired`.
+An explicit start sets `replayDesired` to true. Stop and teardown clear it.
+An idle pause leaves it unchanged.
 
 ### Signals
 | Signal | Presence? | Can rotate on gap? | Can rotate on cap? |
@@ -86,6 +90,9 @@ stateDiagram-v2
 
 ### 2.2 Replay recording state
 
+The start transitions below take effect synchronously by default. With the slim
+build, the first start waits for the recorder to load.
+
 ```mermaid
 stateDiagram-v2
     [*] --> NeverStarted
@@ -128,6 +135,10 @@ stateDiagram-v2
 Legend: **Rotate?** = does session id change. **Replay action** = effect on recording.
 **Resulting frames** = which session id newly captured/flushed replay frames land under.
 
+In the `startReplayRecording()` rows, the SDK sets `replayDesired` immediately.
+It checks the current session for staleness once the recorder is ready. A stop
+or teardown during loading cancels that start.
+
 ### 3.1 Session = active
 
 | Replay state | Signal | Rotate? | Replay action | Resulting frames |
@@ -163,7 +174,7 @@ Legend: **Rotate?** = does session id change. **Replay action** = effect on reco
 | recording (e.g. programmatic start happened but gap still open) | presence returns | **yes** | rotate; recording continues under new id | NEW id |
 | stopped-by-app | presence returns | **yes** (session) | rotate session; recording stays stopped (`replayDesired=false`) | none |
 | never-started | presence returns | **yes** | rotate; no recording (not desired) | none |
-| any | startReplayRecording() | **yes** | **rotate stale BEFORE recording**; then `replayDesired=true`, start under new | NEW id |
+| any | startReplayRecording() | **yes** | rotate stale before recording, then start under the new id | NEW id |
 | any | stopReplayRecording() | no | `replayDesired=false`; no session rotation (no presence) | none |
 | any | init / reload (persisted gap ≥30m) | **yes** | rotate at startup before recording; start clean | NEW id |
 | any | destroy() | no | tear down; clear gap state | none |
@@ -194,8 +205,8 @@ cap, programmatic start into a stale session, or init/reload with persisted gap/
 2. **Flush queued events under the OLD id.**
 3. **Mint new sessionId**; **reset clocks** (new session start time, new last-presence
    baseline = now).
-4. **Resume replay under the NEW id** *iff* recording was active before rotation
-   (`replayDesired && present`).
+4. **Resume replay under the NEW id** if recording was active before rotation.
+   If the recorder is still loading, the pending start survives the rotation.
 
 Key constraints:
 - Replay revive happens on the **presence signal**, NOT on a rotation triggered by
@@ -211,12 +222,12 @@ Key constraints:
 1. **No stale-session frames.** No replay frame is ever recorded, buffered, or flushed
    under a session whose inactivity gap (≥30m) has already elapsed, or whose max-duration
    cap has been exceeded. A rotation must complete before any new frame lands.
-2. **`replayDesired` is API-only.** It changes value **exclusively** via
-   `startReplayRecording()` (→true) and `stopReplayRecording()` (→false). The idle pause,
-   rotations, presence changes, and teardown never mutate it (destroy clears it as part of
-   full teardown, not as a desire change).
-3. **recordingActive == replayDesired ∧ present.** Recording is active iff both hold; the
-   idle pause is purely the `present=false` lever.
+2. **Replay intent.** `startReplayRecording()` sets `replayDesired` to true.
+   `stopReplayRecording()` and teardown clear it. Idle pauses, session rotations,
+   and presence changes leave it unchanged.
+3. **Recording follows the [derived rule](#derived-rule).** The recorder must be
+   loaded, `replayDesired` must be true, and the user must be present. No frames
+   are captured while the recorder loads.
 4. **At most one pause per idle period.** The 30-min idle timer produces at most one pause
    transition per contiguous idle stretch; it does not repeatedly fire pauses while idle,
    and it is a no-op if nothing is recording.
