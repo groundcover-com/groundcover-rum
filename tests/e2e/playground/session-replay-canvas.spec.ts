@@ -1,7 +1,12 @@
-import { inflateSync } from "node:zlib";
 import { expect, test, type Page } from "@playwright/test";
 import PlaygroundPage from "./playground.page";
-import { EventType, collectRumBatches, collectedEvents } from "./utils";
+import {
+  EventType,
+  RRWEB_INCREMENTAL_SNAPSHOT,
+  collectRumBatches,
+  collectedEvents,
+  unpackReplayEvents,
+} from "./utils";
 
 /**
  * E2E coverage for opt-in session-replay canvas capture (options.replay.canvas).
@@ -16,9 +21,6 @@ import { EventType, collectRumBatches, collectedEvents } from "./utils";
  * that record() received an option (that is unit-tested).
  */
 
-// rrweb enums (rrweb 2.1.0). Canvas frames arrive as IncrementalSnapshot events
-// whose data.source is CanvasMutation.
-const RRWEB_INCREMENTAL_SNAPSHOT = 3;
 const RRWEB_SOURCE_CANVAS_MUTATION = 9;
 
 const BASE = process.env.PLAYGROUND_URL || "http://localhost:4173";
@@ -49,38 +51,11 @@ async function recordCanvasSession(page: Page, pg: PlaygroundPage) {
   await pg.flushEvents();
 }
 
-// @rrweb/packer's `pack` is zlib-compressed JSON stored as a latin1 string, so
-// node:zlib reverses it. Decoding here rather than importing `unpack` keeps
-// @rrweb/packer out of the root package.json: any root package.json or lockfile
-// change starts the RN and Flutter CI lanes.
-function unpack(packed: string): unknown {
-  return JSON.parse(inflateSync(Buffer.from(packed, "latin1")).toString("utf8"));
-}
-
-/** Unpack every replay event across all batches into rrweb events. */
-function unpackReplayEvents(batches: any[]): any[] {
-  const replayEvents = collectedEvents(batches, EventType.REPLAY);
-  const events: any[] = [];
-  for (const replay of replayEvents) {
-    // enrichEvent flattens _gc_replay_data.events into a dot-notation key.
-    const packed: unknown = replay.attributes?.["_gc_replay_data.events"];
-    if (!Array.isArray(packed)) continue;
-    for (const p of packed) {
-      try {
-        events.push(unpack(p as string));
-      } catch {
-        // Skip anything that isn't a packed rrweb event.
-      }
-    }
-  }
-  return events;
-}
-
-function hasCanvasMutation(events: any[]): boolean {
-  return events.some(
+function hasCanvasMutation(batches: unknown[]): boolean {
+  return unpackReplayEvents(batches).some(
     (e) =>
-      e?.type === RRWEB_INCREMENTAL_SNAPSHOT &&
-      e?.data?.source === RRWEB_SOURCE_CANVAS_MUTATION,
+      e.type === RRWEB_INCREMENTAL_SNAPSHOT &&
+      e.data.source === RRWEB_SOURCE_CANVAS_MUTATION,
   );
 }
 
@@ -96,7 +71,7 @@ test.describe("Session Replay — canvas capture", () => {
 
     // Poll until an unpacked canvas-mutation event shows up in a delivered batch.
     await expect
-      .poll(() => hasCanvasMutation(unpackReplayEvents(batches)), {
+      .poll(() => hasCanvasMutation(batches), {
         timeout: 20000,
         message: "expected a canvas-mutation event in the replay payload",
       })
@@ -120,6 +95,6 @@ test.describe("Session Replay — canvas capture", () => {
       })
       .toBeGreaterThan(0);
 
-    expect(hasCanvasMutation(unpackReplayEvents(batches))).toBe(false);
+    expect(hasCanvasMutation(batches)).toBe(false);
   });
 });

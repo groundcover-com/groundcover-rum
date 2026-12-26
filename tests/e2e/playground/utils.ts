@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib';
 import { Page, expect, test } from '@playwright/test';
 
 export enum EventType {
@@ -11,6 +12,8 @@ export enum EventType {
   NETWORK = 'network',
   REPLAY = 'replay'
 }
+
+const REPLAY_EVENTS_ATTRIBUTE = '_gc_replay_data.events';
 
 export const eventFixtures = {
   [EventType.PAGELOAD]: {
@@ -204,6 +207,25 @@ export function collectedEvents(batches: any[], type?: EventType): any[] {
   return type ? events.filter((e) => e.type === type) : events;
 }
 
+export const RRWEB_FULL_SNAPSHOT = 2;
+export const RRWEB_INCREMENTAL_SNAPSHOT = 3;
+
+type ReplayEvent = {
+  type: number;
+  data: { source?: number; text?: string };
+};
+
+// @rrweb/packer stores zlib-compressed JSON as latin1 strings. Decode the
+// delivered bytes independently so malformed frames fail the test.
+export function unpackReplayEvents(batches: unknown[]): ReplayEvent[] {
+  return collectedEvents(batches, EventType.REPLAY).flatMap((replay) => {
+    const packed: string[] = replay.attributes[REPLAY_EVENTS_ATTRIBUTE];
+    return packed.map((frame) =>
+      JSON.parse(inflateSync(Buffer.from(frame, 'latin1')).toString('utf8')),
+    );
+  });
+}
+
 export interface TestContext {
   rumRequestPromise?: Promise<any>;
 }
@@ -233,4 +255,4 @@ declare global {
       toBeValidRumEvent(eventType: EventType): R;
     }
   }
-} 
+}

@@ -240,10 +240,6 @@ export class SessionManager {
     try {
       eventsPool.initialize();
 
-      // Warm the worker now so the first flush doesn't pay the spawn cost.
-      // Sampling already gated this — non-sampled sessions never reach here.
-      WorkerClient.getInstance();
-
       this.wireHideHandler();
 
       instrumentationManager.instrument();
@@ -271,8 +267,7 @@ export class SessionManager {
       // destroy()-ordered teardown of THIS constructor's resources only.
       // - Session STORAGE is kept: it's valid state for a retry init, and a
       //   failed init must not erase the user's session id.
-      // - The shared WorkerClient is NOT terminated: it's a page-global a retry
-      //   init will reuse, and an idle freshly-warmed worker is harmless.
+      // - Leave the shared worker alone. Another manager may still be using it.
       try {
         instrumentationManager.uninstrument();
       } catch (teardownError) {
@@ -513,8 +508,7 @@ export class SessionManager {
     core.instrumentation.uninstrument();
     core.pool.destroy();
     this.unwireHideHandler();
-    // terminate() drops the singleton so a future manager gets a fresh worker.
-    WorkerClient.getInstance().terminate();
+    WorkerClient.terminateIfExists();
     core.session.clearSessionState();
     this.core = null;
   }

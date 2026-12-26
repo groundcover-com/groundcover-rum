@@ -1,6 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import PlaygroundPage from "./playground.page";
-import { EventType, collectRumBatches, collectedEvents } from "./utils";
+import {
+  EventType,
+  RRWEB_FULL_SNAPSHOT,
+  RRWEB_INCREMENTAL_SNAPSHOT,
+  collectRumBatches,
+  collectedEvents,
+  unpackReplayEvents,
+} from "./utils";
 
 /**
  * E2E coverage for the full privacy config surface. The playground reads a
@@ -11,8 +18,7 @@ import { EventType, collectRumBatches, collectedEvents } from "./utils";
  * Levels: allow / mask-all (+ mask-sensitive via privacy.spec.ts).
  * Toggles: maskNetworkBodies / maskNetworkQueryParams / maskLogs / maskErrors.
  * Keys: custom sensitiveKeys + maskSelectors.
- * Hooks: custom redact (maskTextFn/maskInputFn are rrweb-only → unit-tested,
- * replay payloads are opaque in e2e).
+ * Hooks: custom redact (the replay-specific callbacks are unit-tested).
  */
 const REDACTED = "[REDACTED]";
 const BASE = process.env.PLAYGROUND_URL || "http://localhost:4173";
@@ -152,6 +158,42 @@ test.describe("RUM SDK Privacy — config matrix", () => {
     // Static (non-input) text still visible.
     const label = domEventsFor(batches, "static-label");
     expect(label.some((e) => e.attributes["dom_event_target.text"] === "VisibleStaticText")).toBe(true);
+  });
+
+  test("replay masks private inputs in both the initial snapshot and subsequent edits", async ({ page }) => {
+    const { batches, pg } = await boot(page, {
+      privacy: { level: "mask-sensitive" },
+      transport: { batchSize: 1 },
+    });
+    const publicInput = page.locator("#acct");
+    const privateInput = page.locator("#nested-private");
+    const initialSecret = "private-before";
+    const editedSecret = "private-after";
+    await publicInput.fill("visible-before");
+    await privateInput.fill(initialSecret);
+    await pg.startSessionReplay();
+    await publicInput.fill("visible-after");
+    await privateInput.fill(editedSecret);
+    await privateInput.blur();
+    await pg.stopSessionReplay();
+
+    // The snapshot and edits can arrive in separate batches.
+    await expect.poll(() => {
+      const frames = unpackReplayEvents(batches);
+      const snapshot = frames.find((frame) => frame.type === RRWEB_FULL_SNAPSHOT);
+      const edits = frames
+        .filter((frame) => frame.type === RRWEB_INCREMENTAL_SNAPSHOT)
+        .map((frame) => frame.data.text);
+      return { snapshot: JSON.stringify(snapshot), edits };
+    }).toEqual({
+      snapshot: expect.stringContaining("visible-before"),
+      edits: expect.arrayContaining(["visible-after", "*".repeat(editedSecret.length)]),
+    });
+
+    const recording = JSON.stringify(unpackReplayEvents(batches));
+    expect(recording).toContain("*".repeat(initialSecret.length));
+    expect(recording).not.toContain(initialSecret);
+    expect(recording).not.toContain(editedSecret);
   });
 
   test("level 'mask-sensitive' masks inputs whose sensitivity is declared on an ANCESTOR", async ({ page }) => {

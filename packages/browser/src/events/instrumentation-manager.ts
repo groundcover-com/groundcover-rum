@@ -14,7 +14,8 @@ import { ErrorsEventsListener } from "./listeners/errors-events-listener";
 import { NavigationListener } from "./listeners/navigation-listener";
 import { PageLoadListener } from "./listeners/page-load-listener";
 import { PerformanceListener } from "./listeners/performance-listener";
-import { SessionReplayListener } from "./listeners/session-replay-listener";
+import type { SessionReplayListener } from "./listeners/session-replay-listener";
+import { getReplayListener, loadReplayListener } from "./replay-source";
 import { HangsListener } from "./listeners/hangs-listener";
 
 import { EventsPool } from "@groundcover/rum-core/events/events-pool";
@@ -340,7 +341,7 @@ export class InstrumentationManager {
 
   // Replay state model — one invariant, one reconciliation point:
   //
-  //   recording  ⇔  replayDesired && user present
+  //   recording  ⇔  recorder loaded && replayDesired && user present
   //
   // `replayDesired` is owned EXCLUSIVELY by the public start/stop API — the
   // app's intent. The idle timer pauses the recording but never the desire.
@@ -356,6 +357,17 @@ export class InstrumentationManager {
     // a long-lived recording past the cap would otherwise rotate here).
     if (this.isReplayRecording()) {
       this.logger.log("[instrumentation-manager] replay recording already started");
+      return;
+    }
+
+    if (!getReplayListener()) {
+      // Check intent and session freshness when the recorder is ready. A
+      // stop or teardown during the download clears replayDesired.
+      loadReplayListener()
+        .then(() => {
+          if (this.replayDesired) this.startReplayRecording();
+        })
+        .catch(handleError);
       return;
     }
 
@@ -419,8 +431,12 @@ export class InstrumentationManager {
       return;
     }
 
+    // Presence can resume recording, but only an explicit start loads it.
+    const Listener = getReplayListener();
+    if (!Listener) return;
+
     try {
-      const replayListener = new SessionReplayListener({
+      const replayListener = new Listener({
         ...this.listenerDeps(),
         session: this.session,
       });

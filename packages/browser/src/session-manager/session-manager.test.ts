@@ -135,12 +135,8 @@ vi.mock("../events/instrumentation-manager", () => ({
 
 vi.mock("../worker/worker-client", () => ({
   WorkerClient: {
-    getInstance: vi.fn().mockReturnValue({
-      isAvailable: false,
-      packReplay: vi.fn(),
-      encodeBatch: vi.fn(),
-      terminate: vi.fn(),
-    }),
+    getInstance: vi.fn(),
+    terminateIfExists: vi.fn(),
     withFallback: vi.fn(async (_op: unknown, inline: () => unknown) => inline()),
   },
 }));
@@ -225,9 +221,7 @@ describe("SessionManager", () => {
       expect(eventsPoolInstance.destroy).toHaveBeenCalled();
       // …but the SHARED worker is not terminated during rollback — a
       // still-healthy manager may be using it mid-flight.
-      expect(
-        vi.mocked(WorkerClient.getInstance)().terminate
-      ).not.toHaveBeenCalled();
+      expect(WorkerClient.terminateIfExists).not.toHaveBeenCalled();
     });
 
     it("should initialize successfully with valid config", () => {
@@ -495,6 +489,13 @@ describe("SessionManager", () => {
   });
 
   describe("destroy", () => {
+    it("does not acquire a worker when the session never used one", () => {
+      sessionManager.destroy();
+
+      expect(WorkerClient.getInstance).not.toHaveBeenCalled();
+      expect(WorkerClient.terminateIfExists).toHaveBeenCalledOnce();
+    });
+
     it("should cleanup resources", () => {
       sessionManager.destroy();
 

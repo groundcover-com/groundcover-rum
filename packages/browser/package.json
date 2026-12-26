@@ -1,6 +1,6 @@
 {
   "name": "@groundcover/browser",
-  "version": "2.5.1",
+  "version": "2.6.0-rc.0",
   "description": "groundcover Real User Monitoring (RUM) SDK for the browser \u2014 performance, errors, logs, distributed tracing and session replay",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -11,6 +11,12 @@
       "import": "./dist/index.mjs",
       "require": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./slim": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/slim.mjs",
+      "require": "./dist/slim.js",
+      "default": "./dist/slim.js"
     }
   },
   "homepage": "https://docs.groundcover.com/investigate/real-user-monitoring-rum",
@@ -24,6 +30,7 @@
   },
   "files": [
     "dist",
+    "slim",
     "assets",
     "README.md",
     "CHANGELOG.md",
@@ -62,6 +69,7 @@
     "@size-limit/webpack": "^14.3.0",
     "@types/node": "^22.13.5",
     "eslint": "^9.39.5",
+    "fflate": "0.8.3",
     "globals": "^15.14.0",
     "happy-dom": "^21.0.4",
     "postcss": "^8.5.32",
@@ -76,18 +84,25 @@
   },
   "dependencies": {
     "error-stack-parser": "2.1.4",
-    "fflate": "0.8.3",
     "@rrweb/packer": "2.1.0",
-    "rrweb": "2.1.0"
+    "@rrweb/record": "2.1.0"
   },
   "size-limit": [
     {
       "path": "dist/index.js",
-      "limit": "104 kB"
+      "limit": "75 kB"
     },
     {
       "path": "dist/index.mjs",
-      "limit": "100 kB"
+      "limit": "65 kB"
+    },
+    {
+      "path": "dist/slim.js",
+      "limit": "55 kB"
+    },
+    {
+      "path": "dist/slim.mjs",
+      "limit": "45 kB"
     }
   ]
 }

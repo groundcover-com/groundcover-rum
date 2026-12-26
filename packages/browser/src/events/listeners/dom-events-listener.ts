@@ -15,6 +15,7 @@ import {
 } from "@/common/accessibility";
 import { redactUrl } from "@groundcover/rum-core/privacy/redaction";
 import { cssIdentifier, cssStringValue } from "@/common/css-escape";
+import { matchesExactlyOne } from "@/common/match-count";
 
 export class DomEventsListener extends BaseListener {
   private eventHandlers: { type: string; handler: EventListener }[] = [];
@@ -272,8 +273,7 @@ export class DomEventsListener extends BaseListener {
       selector = selectorParts.join(" > ");
 
       try {
-        const matches = root.querySelectorAll(selector);
-        if (matches.length === 1) {
+        if (matchesExactlyOne(root, selector)) {
           return selector;
         }
         // eslint-disable-next-line @typescript-eslint/no-unused-vars

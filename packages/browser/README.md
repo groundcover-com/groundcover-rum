@@ -75,6 +75,19 @@ groundcover.logger.warn("Payment retry", { provider: "stripe", attempt: 2 });
 groundcover.sendCustomEvent({ event: "plan_upgraded", attributes: { plan: "pro" } });
 ```
 
+### Slim build
+
+To reduce the initial download, use the slim import throughout your app.
+
+```ts
+import groundcover from "@groundcover/browser/slim";
+```
+
+The slim build has the same API as `@groundcover/browser`. Currently, only the
+[session recorder](#session-replay) loads on demand. With code splitting, visitors
+who never start replay skip that download. Any runtime import of the default build
+brings the recorder back into the bundle.
+
 ---
 
 ## Configuration reference
@@ -531,6 +544,16 @@ To opt out entirely: `privacy: { level: "allow" }`.
 
 ## Session replay
 
+Both builds require an explicit `startReplayRecording()` call, even when
+`enabledEvents` includes `replay`. The default `@groundcover/browser` import bundles
+the recorder and starts recording synchronously.
+
+With the [slim build](#slim-build), the first call returns while the recorder loads.
+Replay misses interactions during that download. Later starts are synchronous.
+Calling `stopReplayRecording()` while loading cancels the pending start. If loading
+fails, the next `startReplayRecording()` retries the import. Some browsers cache
+failed imports until the page reloads.
+
 Replay is recorded with [**rrweb**](https://github.com/rrweb-io/rrweb). The SDK wires rrweb’s
 record-time masking from your [`privacy`](#privacy--data-masking) config:
 
@@ -539,11 +562,10 @@ record-time masking from your [`privacy`](#privacy--data-masking) config:
 - `options.replay.blockedSelectors` → rrweb `blockSelector` (noise reduction)
 - `options.replay.canvas` → rrweb `recordCanvas` + `sampling.canvas` + `dataURLOptions` (opt-in, off by default — see [Canvas capture](#canvas-capture-opt-in))
 
-Replay recording does **not** start automatically — even when `replay` is in `enabledEvents`. You
-must start it explicitly (e.g. after obtaining user consent):
-
 ```ts
+// After obtaining consent
 groundcover.startReplayRecording();
+// When the user withdraws consent
 groundcover.stopReplayRecording();
 ```
 
@@ -769,9 +791,9 @@ Supporting pieces:
 
 ## Web Worker offloading
 
-The SDK spawns a dedicated Web Worker on init and offloads CPU-heavy work — session-replay event
-packing and outgoing-batch gzip — off the main thread so it doesn’t compete with your page’s UI
-work.
+The SDK spawns a dedicated Web Worker the first time it has work for it and offloads CPU-heavy work
+— session-replay event packing and outgoing-batch gzip — off the main thread so it doesn’t compete
+with your page’s UI work.
 
 The worker is bundled inline (no extra files to host) and spawned from a `blob:` URL. On
 environments that don’t permit blob-sourced workers — strict Content Security Policy without

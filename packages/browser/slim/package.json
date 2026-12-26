@@ -1,0 +1,5 @@
+{
+  "main": "../dist/slim.js",
+  "module": "../dist/slim.mjs",
+  "types": "../dist/index.d.ts"
+}

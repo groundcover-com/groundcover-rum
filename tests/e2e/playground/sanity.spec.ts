@@ -128,6 +128,26 @@ test.describe("RUM SDK Playground", () => {
         dom_event_selector: expect.any(String)
       }, { waitForRequest: false });
     });
+
+    test("records a form moved from an iframe even when a field hides querySelector", async ({ page }) => {
+      trackRumBatches(page);
+      await page.evaluate(() => {
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        const form = frame.contentDocument!.createElement("form");
+        form.className = "adopted-form";
+        form.innerHTML = '<input name="querySelector"><button>Save</button>';
+        document.body.append(form);
+        form.click();
+      });
+      await playgroundPage.flushEvents();
+
+      const click = await validateRumEvent(page, EventType.DOM_EVENT, {
+        dom_event_type: "click",
+        "dom_event_target.className": "adopted-form",
+      }, { waitForRequest: false });
+      expect(click.attributes.dom_event_selector).toBe("form.adopted-form");
+      expect(click.attributes["dom_event_target.accessibleName"]).toBe("");
+    });
   });
 
   test.describe("Error Tracking", () => {

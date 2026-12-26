@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>Slim replay</title>
+  </head>
+  <body>
+    <button id="start">Start Recording</button>
+    <button id="stop">Stop Recording</button>
+    <script type="module">
+      import groundcover from "@groundcover/browser/slim";
+
+      groundcover.init({
+        appId: "playground",
+        cluster: "playground",
+        apiKey: "playground-key",
+        dsn: "http://localhost:3000",
+        options: {
+          debug: true,
+          enabledEvents: ["replay"],
+          transport: { batchSize: 1, compression: false },
+        },
+      });
+      document.getElementById("start").onclick = groundcover.startReplayRecording;
+      document.getElementById("stop").onclick = groundcover.stopReplayRecording;
+    </script>
+  </body>
+</html>

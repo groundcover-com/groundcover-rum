@@ -3,6 +3,7 @@ import {
   safeGetAttribute,
   shouldMaskElement,
 } from "@/privacy/element";
+import { matchesSeveral } from "@/common/match-count";
 import { normalizeWhitespace, truncate } from "@groundcover/rum-core/common/text";
 // Type-only import — erased at runtime, so no import cycle with privacy/config.
 import type { WebEffectivePrivacy } from "@/privacy/web-privacy";
@@ -47,12 +48,6 @@ const MAX_ACCESSIBLE_NAME_LEN = 100;
 const MAX_CONTAINER_TEXT_LEN = 1000;
 // Bound aria-labelledby id resolution so a pathological reference list can't blow up.
 const MAX_LABELLEDBY_REFS = 5;
-// A container with this many interactive/item descendants is a menu/list/nav/form,
-// not a labelable control — its aggregated text is a dump of child labels, so we
-// don't use it as a name. `2` (not `1`) so a control that legitimately nests a
-// single child control (e.g. a card link with one close button) keeps its label.
-const MIN_ITEMS_FOR_CONTAINER = 2;
-
 // The click usually lands on a deep inner node (an icon <span> inside a button).
 // Resolve to the nearest interactive ancestor-or-self so the event describes the
 // control the user perceives pressing. `a` is included without an href filter
@@ -116,18 +111,28 @@ function isPageContainer(el: Element): boolean {
   return tag === "body" || tag === "html";
 }
 
-// True when `el` wraps several interactive/item descendants — i.e. it's a
-// menu/list/nav/form/grid, not a labelable control. Uses one native
-// `querySelectorAll` (no JS-level subtree walk); never throws.
+// True when `el` wraps several interactive/item descendants: it's a
+// menu/list/nav/form/grid, not a labelable control, and its aggregated text is
+// a dump of child labels. Several, not one, so a control that nests a single
+// child control (a card link with one close button) keeps its label. Never throws.
 function isItemContainer(el: Element): boolean {
   try {
-    return (
-      el.querySelectorAll(CONTAINER_ITEM_SELECTOR).length >=
-      MIN_ITEMS_FOR_CONTAINER
-    );
+    return matchesSeveral(el, CONTAINER_ITEM_SELECTOR);
   } catch {
     return false;
   }
+}
+
+// Whether the text is over `max` characters even without its whitespace. Stops
+// there, so a page-sized text isn't normalized only to be dropped.
+function isLongerThan(text: string, max: number): boolean {
+  if (text.length <= max) return false;
+  let visible = 0;
+  for (const [run] of text.matchAll(/\S{1,1000}/g)) {
+    visible += run.length;
+    if (visible > max) return true;
+  }
+  return false;
 }
 
 function cap(text: string): string {
@@ -243,7 +248,9 @@ export function getOwnTextLabel(el: Element | null): string {
   try {
     if (isPageContainer(el)) return "";
     if (isItemContainer(el)) return "";
-    const raw = normalizeWhitespace(el.textContent || "");
+    const text = el.textContent || "";
+    if (isLongerThan(text, MAX_CONTAINER_TEXT_LEN)) return "";
+    const raw = normalizeWhitespace(text);
     if (!raw) return "";
     if (raw.length > MAX_CONTAINER_TEXT_LEN) return "";
     return truncate({ text: raw, maxLength: MAX_LABEL_LEN });
